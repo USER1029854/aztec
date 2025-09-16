@@ -41,11 +41,11 @@ Before following this guide, make sure you:
 
 ## Understanding Prover Architecture
 
-The Aztec prover involves three key components: the Prover Node, the Proving Broker, and the Proving Agent.
+The Aztec prover node involves three key components: the full Node, the Proving Broker, and the Proving Agent.
 
-#### Prover Node
+#### Full Node
 
-The Prover Node is responsible for polling the L1 for unproven epochs and initiating the proof process. When an epoch is ready to be proven, the prover node creates proving jobs and distributes them to the broker. The Prover Node is also responsible for submitting the final rollup proof to the rollup contract.
+The full Node is responsible for polling the L1 for unproven epochs and initiating the proof process. When an epoch is ready to be proven, the full node creates proving jobs and distributes them to the broker. The full Node is also responsible for submitting the final rollup proof to the rollup contract.
 
 Minimum specifications:
 
