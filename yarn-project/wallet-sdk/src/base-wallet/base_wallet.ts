@@ -3,6 +3,7 @@ import type { CallIntent, IntentInnerHash } from '@aztec/aztec.js/authorization'
 import {
   type InteractionWaitOptions,
   NO_WAIT,
+  type OffchainMessage,
   type SendReturn,
   extractOffchainOutput,
 } from '@aztec/aztec.js/contracts';
@@ -38,8 +39,12 @@ import type { PXE, PackedPrivateEvent } from '@aztec/pxe/server';
 import {
   type ContractArtifact,
   type EventMetadataDefinition,
-  type FunctionCall,
+  type FunctionAbi,
+  FunctionCall,
+  FunctionSelector,
+  FunctionType,
   decodeFromAbi,
+  encodeArguments,
 } from '@aztec/stdlib/abi';
 import type { AuthWitness } from '@aztec/stdlib/auth-witness';
 import { AztecAddress } from '@aztec/stdlib/aztec-address';
@@ -55,6 +60,7 @@ import type { AztecNode } from '@aztec/stdlib/interfaces/client';
 import {
   BlockHeader,
   type TxExecutionRequest,
+  type TxHash,
   type TxProfileResult,
   TxSimulationResult,
   type UtilityExecutionResult,
@@ -401,6 +407,9 @@ export abstract class BaseWallet implements Wallet {
     );
     const tx = await provenTx.toTx();
     const txHash = tx.getTxHash();
+    // Self-deliver offchain messages addressed to registered accounts before sending to the network.
+    // This ensures the PXE's offchain inbox has the messages as early as possible.
+    await this.selfDeliverOffchainMessages(offchainOutput.offchainMessages, opts.from, txHash);
     if (await this.aztecNode.getTxEffect(txHash)) {
       throw new Error(`A settled tx with equal hash ${txHash.toString()} exists.`);
     }
@@ -454,8 +463,107 @@ export abstract class BaseWallet implements Wallet {
     return err;
   }
 
-  executeUtility(call: FunctionCall, opts: ExecuteUtilityOptions): Promise<UtilityExecutionResult> {
-    return this.pxe.executeUtility(call, { authwits: opts.authWitnesses, scopes: [opts.scope] });
+  /**
+   * Delivers offchain messages addressed to any of this wallet's registered accounts.
+   *
+   * It does so by calling the contract's `offchain_receive` utility function. This avoids requiring the sender to
+   * manually deliver their own change notes or other self-addressed messages. Messages for different recipients
+   * within the same contract are batched into a single call since `offchain_receive` routes each message by its
+   * `recipient` field internally.
+   * @param offchainMessages - Messages to filter and deliver.
+   * @param scope - The scope (caller) to use for `offchain_receive` utility execution.
+   * @param txHash - Hash of the originating transaction, if available.
+   */
+  private async selfDeliverOffchainMessages(
+    offchainMessages: OffchainMessage[],
+    scope: AztecAddress,
+    txHash?: TxHash,
+  ): Promise<void> {
+    if (offchainMessages.length === 0) {
+      return;
+    }
+
+    const localAccounts = new Set((await this.getAccounts()).map(a => a.item.toString()));
+
+    const selfMessages = offchainMessages.filter(msg => localAccounts.has(msg.recipient.toString()));
+    if (selfMessages.length === 0) {
+      return;
+    }
+
+    // Group messages by contract, each group becomes one `offchain_receive` call.
+    // The Noir `receive` function routes each message to the correct recipient's inbox internally.
+    const messagesByContract = new Map<string, OffchainMessage[]>();
+    for (const msg of selfMessages) {
+      const key = msg.contractAddress.toString();
+      const group = messagesByContract.get(key) ?? [];
+      group.push(msg);
+      messagesByContract.set(key, group);
+    }
+
+    // Call `offchain_messages` once per emitting contract
+    for (const contractMsgs of messagesByContract.values()) {
+      const { contractAddress } = contractMsgs[0];
+      const fnAbi = await this.getOffchainReceiveAbi(contractAddress);
+
+      // Defensive, since contracts with no `offchain_receive` function should also not emit, but the check is cheap
+      if (!fnAbi) {
+        this.log.verbose(`Contract ${contractAddress} has no offchain_receive function, skipping self-delivery`);
+        continue;
+      }
+
+      // Field names must match the Noir struct (snake_case) for ABI encoding.
+      const jsMessages = contractMsgs.map(msg => ({
+        ciphertext: msg.payload,
+        recipient: msg.recipient,
+        tx_hash: txHash?.hash, // eslint-disable-line camelcase
+        anchor_block_timestamp: msg.anchorBlockTimestamp, // eslint-disable-line camelcase
+      }));
+      const args = encodeArguments(fnAbi, [jsMessages]);
+      const selector = await FunctionSelector.fromNameAndParameters(fnAbi.name, fnAbi.parameters);
+
+      const call = FunctionCall.from({
+        name: 'offchain_receive',
+        to: contractAddress,
+        selector,
+        type: FunctionType.UTILITY,
+        hideMsgSender: false,
+        isStatic: fnAbi.isStatic,
+        args,
+        returnTypes: [],
+      });
+
+      this.log.verbose(`Self-delivering ${contractMsgs.length} offchain message(s) on ${contractAddress}`);
+      await this.pxe.executeUtility(call, { scopes: [scope] });
+    }
+  }
+
+  /**
+   * Looks up the `offchain_receive` function ABI from a contract's artifact.
+   * @param contractAddress - The contract to look up.
+   */
+  private async getOffchainReceiveAbi(contractAddress: AztecAddress): Promise<FunctionAbi | undefined> {
+    const instance = await this.pxe.getContractInstance(contractAddress);
+    if (!instance) {
+      return undefined;
+    }
+    const artifact = await this.pxe.getContractArtifact(instance.currentContractClassId);
+    if (!artifact) {
+      return undefined;
+    }
+    return artifact.functions.find(f => f.name === 'offchain_receive');
+  }
+
+  async executeUtility(call: FunctionCall, opts: ExecuteUtilityOptions): Promise<UtilityExecutionResult> {
+    const result = await this.pxe.executeUtility(call, { authwits: opts.authWitnesses, scopes: [opts.scope] });
+
+    // Self-deliver offchain messages from utility execution, but skip for offchain_receive itself to avoid recursion.
+    // Defensive, as `offchain_receive` shouldn't ever emit offchain messages.
+    if (call.name !== 'offchain_receive' && result.offchainEffects.length > 0) {
+      const offchainOutput = extractOffchainOutput(result.offchainEffects, result.anchorBlockTimestamp);
+      await this.selfDeliverOffchainMessages(offchainOutput.offchainMessages, opts.scope);
+    }
+
+    return result;
   }
 
   async getPrivateEvents<T>(
