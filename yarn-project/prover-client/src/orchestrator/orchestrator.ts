@@ -154,6 +154,7 @@ export class ProvingOrchestrator implements EpochProver {
       reject,
     );
     this.provingPromise = promise;
+    return Promise.resolve();
   }
 
   /**
@@ -1213,7 +1214,7 @@ export class ProvingOrchestrator implements EpochProver {
     }
   }
 
-  private async checkAndEnqueueCheckpointRootRollup(provingState: CheckpointProvingState) {
+  protected async checkAndEnqueueCheckpointRootRollup(provingState: CheckpointProvingState) {
     if (!provingState.isReadyForCheckpointRoot()) {
       return;
     }

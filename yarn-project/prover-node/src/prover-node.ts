@@ -6,6 +6,7 @@ import { assertRequired, compact, pick, sum } from '@aztec/foundation/collection
 import type { Fr } from '@aztec/foundation/curves/bn254';
 import { memoize } from '@aztec/foundation/decorators';
 import { createLogger } from '@aztec/foundation/log';
+import { sleep } from '@aztec/foundation/sleep';
 import { DateProvider } from '@aztec/foundation/timer';
 import { PublicProcessorFactory } from '@aztec/simulator/server';
 import type { L2BlockSource } from '@aztec/stdlib/block';
@@ -18,11 +19,14 @@ import {
   EpochProvingJobTerminalState,
   type ITxProvider,
   type ProverNodeApi,
+  type ProvingJobClaimManager,
+  type ProvingJobProducer,
   type Service,
   type WorldStateSyncStatus,
   type WorldStateSynchronizer,
   tryStop,
 } from '@aztec/stdlib/interfaces/server';
+// makeCheckpointSubTreeWorkItemId, makeTopTreeWorkItemId removed — claims now handled by WorkPoller
 import type { DataStoreConfig } from '@aztec/stdlib/kv-store';
 import type { L1ToL2MessageSource } from '@aztec/stdlib/messaging';
 import type { Tx } from '@aztec/stdlib/tx';
@@ -36,14 +40,21 @@ import {
   trackSpan,
 } from '@aztec/telemetry-client';
 
+import { randomUUID } from 'node:crypto';
+
 import { uploadEpochProofFailure } from './actions/upload-epoch-proof-failure.js';
 import type { SpecificProverNodeConfig } from './config.js';
+import { CheckpointSubTreeJob } from './job/checkpoint-sub-tree-job.js';
 import type { EpochProvingJobData } from './job/epoch-proving-job-data.js';
 import { EpochProvingJob, type EpochProvingJobState } from './job/epoch-proving-job.js';
+import type { SplitProvingJob } from './job/split-proving-job.js';
+import { TopTreeJob } from './job/top-tree-job.js';
 import { ProverNodeJobMetrics, ProverNodeRewardsMetrics } from './metrics.js';
 import type { EpochMonitor, EpochMonitorHandler } from './monitors/epoch-monitor.js';
+import { WorkPoller, type WorkPollerHandler } from './monitors/work-poller.js';
 import type { ProverNodePublisher } from './prover-node-publisher.js';
 import type { ProverPublisherFactory } from './prover-publisher-factory.js';
+import { isSplitProverManager } from './split-prover-manager.js';
 
 type ProverNodeOptions = SpecificProverNodeConfig & Partial<DataStoreOptions>;
 type DataStoreOptions = Pick<DataStoreConfig, 'dataDirectory'> & Pick<ChainConfig, 'l1ChainId' | 'rollupVersion'>;
@@ -53,13 +64,16 @@ type DataStoreOptions = Pick<DataStoreConfig, 'dataDirectory'> & Pick<ChainConfi
  * fetches their txs from the p2p network or external nodes, re-executes their public functions, creates a rollup
  * proof for the epoch, and submits it to L1.
  */
-export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable {
+export class ProverNode implements EpochMonitorHandler, WorkPollerHandler, ProverNodeApi, Traceable {
   private log = createLogger('prover-node');
 
   private jobs: Map<string, EpochProvingJob> = new Map();
+  /** All active split proving jobs, keyed by work item ID. */
+  private splitJobs: Map<string, SplitProvingJob> = new Map();
   private config: ProverNodeOptions;
   private jobMetrics: ProverNodeJobMetrics;
   private rewardsMetrics: ProverNodeRewardsMetrics;
+  private workPoller: WorkPoller | undefined;
 
   public readonly tracer: Tracer;
 
@@ -80,6 +94,7 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
     protected readonly telemetryClient: TelemetryClient = getTelemetryClient(),
     private delayer?: Delayer,
     private readonly dateProvider: DateProvider = new DateProvider(),
+    private readonly broker?: ProvingJobProducer & ProvingJobClaimManager,
   ) {
     this.config = {
       proverNodePollingIntervalMs: 1_000,
@@ -91,6 +106,9 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
       txGatheringTimeoutMs: 120_000,
       proverNodeFailedEpochStore: undefined,
       proverNodeEpochProvingDelayMs: undefined,
+      proverNodeSplitProving: true,
+      proverNodeWorkPollIntervalMs: 1_000,
+      proverNodeClaimHeartbeatIntervalMs: 30_000,
       ...compact(config),
     };
 
@@ -151,12 +169,39 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
    * starts proving jobs for them.
    */
   async start() {
-    this.epochsMonitor.start(this);
-    await this.publisherFactory.start();
-    this.publisher = await this.publisherFactory.create();
-    await this.rewardsMetrics.start();
-    this.l1Metrics.start();
-    this.log.info(`Started Prover Node with prover id ${this.prover.getProverId().toString()}`, this.config);
+    if (this.config.proverNodeSplitProving) {
+      if (!this.broker) {
+        throw new Error('Split proving mode requires a broker instance');
+      }
+      this.log.info('Starting Prover Node in split proving mode');
+      const nodeId = `prover-node-${randomUUID()}`;
+      this.log.info(`Split proving node ID: ${nodeId}`);
+      this.workPoller = new WorkPoller(
+        this.l2BlockSource,
+        this.broker,
+        this.config.proverNodeWorkPollIntervalMs,
+        () => this.config.proverNodeMaxPendingJobs - this.getSplitJobCounts().subTree,
+        (workItemId: string) => this.splitJobs.has(workItemId),
+        this.dateProvider,
+        nodeId,
+      );
+      this.workPoller.start(this);
+      await this.publisherFactory.start();
+      this.publisher = await this.publisherFactory.create();
+      await this.rewardsMetrics.start();
+      this.l1Metrics.start();
+      this.log.info(
+        `Started Prover Node (split mode) with prover id ${this.prover.getProverId().toString()}`,
+        this.config,
+      );
+    } else {
+      this.epochsMonitor.start(this);
+      await this.publisherFactory.start();
+      this.publisher = await this.publisherFactory.create();
+      await this.rewardsMetrics.start();
+      this.l1Metrics.start();
+      this.log.info(`Started Prover Node with prover id ${this.prover.getProverId().toString()}`, this.config);
+    }
   }
 
   /**
@@ -165,15 +210,232 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
    */
   async stop() {
     this.log.info('Stopping ProverNode');
+    await this.workPoller?.stop();
     await this.epochsMonitor.stop();
     await this.prover.stop();
     await tryStop(this.publisherFactory);
     this.publisher?.interrupt();
     await Promise.all(Array.from(this.jobs.values()).map(job => job.stop()));
+    await Promise.all(Array.from(this.splitJobs.values()).map(job => job.stop()));
     this.rewardsMetrics.stop();
     this.l1Metrics.stop();
     await this.telemetryClient.stop();
     this.log.info('Stopped ProverNode');
+  }
+
+  // WorkPollerHandler implementation (split proving mode)
+
+  onEpochsPruned(prunedEpochs: EpochNumber[]): void {
+    const prunedSet = new Set(prunedEpochs.map(Number));
+    for (const [workItemId, job] of this.splitJobs) {
+      if (prunedSet.has(Number(job.epochNumber))) {
+        this.log.warn(`Stopping job ${workItemId} due to epoch ${job.epochNumber} being pruned`);
+        void job.stop().catch(err => {
+          this.log.error(`Error stopping pruned job ${workItemId}`, err);
+        });
+      }
+    }
+  }
+
+  async onCheckpointAvailable(
+    epoch: EpochNumber,
+    checkpointIndex: number,
+    claim: { workItemId: string; claimToken: string },
+  ): Promise<void> {
+    if (!this.broker) {
+      return;
+    }
+
+    try {
+      const checkpoints = await this.l2BlockSource.getCheckpointsForEpoch(epoch);
+      const checkpoint = checkpoints[checkpointIndex];
+      if (!checkpoint) {
+        throw new Error(`Checkpoint ${checkpointIndex} not found for epoch ${epoch}`);
+      }
+
+      // Gather txs, messages, previous header
+      const deadline = new Date(this.dateProvider.now() + this.config.txGatheringTimeoutMs);
+      const txProvider = this.p2pClient.getTxProvider();
+      const txsByBlock = await Promise.all(
+        checkpoint.blocks.map(block => txProvider.getTxsForBlock(block, { deadline })),
+      );
+      const txsByHash = new Map(txsByBlock.flatMap(({ txs }) => txs).map(tx => [tx.getTxHash().toString(), tx]));
+      const l1ToL2Messages = await this.l1ToL2MessageSource.getL1ToL2Messages(checkpoint.number);
+
+      const firstBlockNumber = checkpoint.blocks[0].number;
+      const previousBlockHeader = await (firstBlockNumber === 1
+        ? this.worldState.getCommitted().getInitialHeader()
+        : this.l2BlockSource.getBlockHeader(BlockNumber(firstBlockNumber - 1)));
+      if (!previousBlockHeader) {
+        throw new Error(`Previous block header not found for block ${firstBlockNumber - 1}`);
+      }
+
+      const lastBlock = checkpoint.blocks.at(-1)!;
+      await this.worldState.syncImmediate(lastBlock.number, await lastBlock.header.hash());
+
+      // Create sub-tree orchestrator with facade
+      if (!isSplitProverManager(this.prover)) {
+        throw new Error('Prover client does not support split proving');
+      }
+      const { orchestrator, facade } = this.prover.createCheckpointSubTreeProver();
+      await facade.start();
+
+      const publicProcessorFactory = new PublicProcessorFactory(
+        this.contractDataSource,
+        this.dateProvider,
+        this.telemetryClient,
+      );
+
+      const epochDeadline = await this.getEpochDeadline(epoch);
+      const job = new CheckpointSubTreeJob(
+        epoch,
+        checkpointIndex,
+        checkpoint,
+        txsByHash,
+        l1ToL2Messages,
+        previousBlockHeader,
+        orchestrator,
+        this.broker,
+        this.worldState,
+        publicProcessorFactory,
+        claim.claimToken,
+        claim.workItemId,
+        { heartbeatIntervalMs: this.config.proverNodeClaimHeartbeatIntervalMs },
+        this.dateProvider,
+        epochDeadline,
+      );
+
+      this.splitJobs.set(claim.workItemId, job);
+      void job
+        .run()
+        .finally(() => {
+          this.splitJobs.delete(claim.workItemId);
+          void facade.stop();
+        })
+        .catch(err => {
+          this.log.error(`Sub-tree job failed for epoch=${epoch} checkpoint=${checkpointIndex}`, err);
+        });
+    } catch (err) {
+      this.log.error(`Failed to start sub-tree job for epoch=${epoch} checkpoint=${checkpointIndex}`, err);
+      await this.broker.releaseClaim(claim.workItemId, claim.claimToken);
+    }
+  }
+
+  async onEpochReadyForTopTree(epoch: EpochNumber, claim: { workItemId: string; claimToken: string }): Promise<void> {
+    if (!this.broker) {
+      return;
+    }
+
+    try {
+      // Optional delay before starting top-tree proving, matching the legacy
+      // EpochMonitor's provingDelayMs behavior. Paces epoch finalization.
+      if (this.config.proverNodeEpochProvingDelayMs) {
+        this.log.verbose(`Delaying top-tree job for epoch ${epoch} by ${this.config.proverNodeEpochProvingDelayMs}ms`);
+        await sleep(this.config.proverNodeEpochProvingDelayMs);
+      }
+
+      // Gather checkpoint data from archiver
+      const checkpoints = await this.l2BlockSource.getCheckpointsForEpoch(epoch);
+      if (!checkpoints.length) {
+        throw new Error(`No checkpoints found for epoch ${epoch}`);
+      }
+
+      const firstBlockNumber = checkpoints[0].blocks[0].number;
+      const previousBlockHeader = await (firstBlockNumber === 1
+        ? this.worldState.getCommitted().getInitialHeader()
+        : this.l2BlockSource.getBlockHeader(BlockNumber(firstBlockNumber - 1)));
+      if (!previousBlockHeader) {
+        throw new Error(`Previous block header not found for block ${firstBlockNumber - 1}`);
+      }
+
+      // Sync world state for archive sibling paths
+      const lastBlock = checkpoints.at(-1)!.blocks.at(-1)!;
+      await this.worldState.syncImmediate(lastBlock.number, await lastBlock.header.hash());
+
+      // Compute epoch-level blob challenges
+      const { buildFinalBlobChallenges } = await import('@aztec/prover-client/helpers');
+      const blobFieldsPerCheckpoint = checkpoints.map(c => c.toBlobFields());
+      const finalBlobBatchingChallenges = await buildFinalBlobChallenges(blobFieldsPerCheckpoint);
+
+      // Create TopTreeOrchestrator — lightweight, no block re-processing
+      if (!isSplitProverManager(this.prover)) {
+        throw new Error('Prover client does not support split proving');
+      }
+      const { orchestrator: topTreeOrchestrator } = await this.prover.createTopTreeProver();
+
+      const epochDeadline = await this.getEpochDeadline(epoch);
+      const job = new TopTreeJob(
+        epoch,
+        checkpoints,
+        previousBlockHeader,
+        topTreeOrchestrator,
+        this.broker,
+        this.l2BlockSource,
+        this.worldState,
+        finalBlobBatchingChallenges,
+        claim.claimToken,
+        claim.workItemId,
+        { heartbeatIntervalMs: this.config.proverNodeClaimHeartbeatIntervalMs },
+        this.dateProvider,
+        epochDeadline,
+      );
+
+      this.splitJobs.set(claim.workItemId, job);
+      void job
+        .run()
+        .finally(() => this.splitJobs.delete(claim.workItemId))
+        .catch(err => {
+          this.log.error(`Top-tree job failed for epoch=${epoch}`, err);
+        });
+    } catch (err) {
+      this.log.error(`Failed to start top-tree job for epoch=${epoch}`, err);
+      await this.broker.releaseClaim(claim.workItemId, claim.claimToken);
+    }
+  }
+
+  async onEpochReadyForPublishing(
+    epoch: EpochNumber,
+    claim: { workItemId: string; claimToken: string },
+  ): Promise<void> {
+    if (!this.broker || !this.publisher) {
+      return;
+    }
+
+    try {
+      const checkpoints = await this.l2BlockSource.getCheckpointsForEpoch(epoch);
+      if (!checkpoints.length) {
+        this.log.warn(`No checkpoints found for epoch ${epoch}, cannot publish`);
+        await this.broker.releaseClaim(claim.workItemId, claim.claimToken);
+        return;
+      }
+      const [lastPublishedCheckpoint] = await this.l2BlockSource.getCheckpoints(checkpoints.at(-1)!.number, 1);
+      const attestations = lastPublishedCheckpoint?.attestations?.map(a => a.toViem()) ?? [];
+
+      // No deadline for publish jobs — the TX should be submitted and L1 decides
+      // if it's too late (matching legacy EpochProvingJob behavior where the deadline
+      // does not cancel an in-flight TX submission).
+      const { RootRollupPublishJob } = await import('./job/root-rollup-publish-job.js');
+      const job = new RootRollupPublishJob(
+        epoch,
+        checkpoints,
+        attestations,
+        this.publisher!,
+        this.broker,
+        claim.claimToken,
+        claim.workItemId,
+        this.dateProvider,
+      );
+      this.splitJobs.set(claim.workItemId, job);
+      void job
+        .run()
+        .finally(() => this.splitJobs.delete(claim.workItemId))
+        .catch(err => {
+          this.log.error(`Publish job failed for epoch=${epoch}`, err);
+        });
+    } catch (err) {
+      this.log.error(`Failed to start publish job for epoch=${epoch}`, err);
+      await this.broker.releaseClaim(claim.workItemId, claim.claimToken);
+    }
   }
 
   /** Returns world state status. */
@@ -244,6 +506,28 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
   /**
    * Returns an array of jobs being processed.
    */
+  /** Returns the number of active split proving jobs, by type. */
+  /** Returns the number of active split proving jobs, by type. */
+  public getSplitJobCounts(): { subTree: number; topTree: number; publish: number } {
+    let subTree = 0;
+    let topTree = 0;
+    let publish = 0;
+    for (const job of this.splitJobs.values()) {
+      switch (job.type) {
+        case 'checkpoint':
+          subTree++;
+          break;
+        case 'top-tree':
+          topTree++;
+          break;
+        case 'publish':
+          publish++;
+          break;
+      }
+    }
+    return { subTree, topTree, publish };
+  }
+
   public getJobs(): Promise<{ uuid: string; status: EpochProvingJobState; epochNumber: EpochNumber }[]> {
     return Promise.resolve(
       Array.from(this.jobs.entries()).map(([uuid, job]) => ({
@@ -308,6 +592,11 @@ export class ProverNode implements EpochMonitorHandler, ProverNodeApi, Traceable
   @memoize
   private getL1Constants() {
     return this.l2BlockSource.getL1Constants();
+  }
+
+  private async getEpochDeadline(epochNumber: EpochNumber): Promise<Date> {
+    const deadlineTs = getProofSubmissionDeadlineTimestamp(epochNumber, await this.getL1Constants());
+    return new Date(Number(deadlineTs) * 1000);
   }
 
   @trackSpan('ProverNode.gatherEpochData', epochNumber => ({ [Attributes.EPOCH_NUMBER]: epochNumber }))
