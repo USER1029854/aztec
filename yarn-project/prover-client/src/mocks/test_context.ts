@@ -37,7 +37,7 @@ import {
   insertSideEffects,
 } from '../orchestrator/block-building-helpers.js';
 import type { BlockProvingState } from '../orchestrator/block-proving-state.js';
-import { ProvingOrchestrator } from '../orchestrator/index.js';
+import { ProvingOrchestrator } from '../orchestrator/orchestrator.js';
 import { BrokerCircuitProverFacade } from '../proving_broker/broker_prover_facade.js';
 import { TestBroker } from '../test/mock_prover.js';
 import { getEnvironmentConfig, getSimulator, makeCheckpointConstants, makeGlobals } from './fixtures.js';
@@ -157,6 +157,29 @@ export class TestContext {
     this.checkpointOutHashes = [];
     this.nextCheckpointIndex = 0;
     this.epochNumber++;
+  }
+
+  /** Removes the last checkpoint from the test context, rolling back state changes from makeCheckpoint. */
+  public async removeLastCheckpoint() {
+    const removed = this.checkpoints.pop();
+    this.checkpointOutHashes.pop();
+    if (!removed) {
+      return;
+    }
+
+    const numBlocks = removed.blocks.length;
+    this.nextCheckpointIndex--;
+    this.nextCheckpointNumber = CheckpointNumber(Number(this.nextCheckpointNumber) - 1);
+    this.nextBlockNumber -= numBlocks;
+
+    // Remove block headers.
+    for (const block of removed.blocks) {
+      this.headers.delete(block.number);
+    }
+
+    // Unwind world state to before the removed checkpoint's blocks.
+    const firstBlockNumber = removed.blocks[0].number;
+    await this.worldState.unwindBlocks(BlockNumber(firstBlockNumber - 1));
   }
 
   // Return blob fields of all checkpoints in the epoch.
@@ -284,6 +307,7 @@ export class TestContext {
 
     return {
       constants,
+      checkpoint,
       header: checkpoint.header,
       blocks,
       l1ToL2Messages,
