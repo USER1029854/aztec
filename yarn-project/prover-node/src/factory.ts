@@ -13,12 +13,14 @@ import { DateProvider } from '@aztec/foundation/timer';
 import { KeystoreManager } from '@aztec/node-keystore';
 import { createForwarderL1TxUtilsFromSigners, createL1TxUtilsFromSigners } from '@aztec/node-lib/factories';
 import { type ProverClientConfig, type ProverClientUserConfig, createProverClient } from '@aztec/prover-client';
+import type { TxFetcher } from '@aztec/prover-client/block_execution';
 import { createAndStartProvingBroker } from '@aztec/prover-client/broker';
 import {
   type ProverPublisherConfig,
   type ProverTxSenderConfig,
   getPublisherConfigFromProverConfig,
 } from '@aztec/sequencer-client';
+import { PublicProcessorFactory } from '@aztec/simulator/server';
 import type {
   ITxProvider,
   ProverConfig,
@@ -89,7 +91,30 @@ export async function createProverNode(
 
   const broker = deps.broker ?? (await createAndStartProvingBroker(config, telemetry));
 
-  const prover = await createProverClient(proverClientConfig, worldStateSynchronizer, broker, telemetry);
+  // Wire the prover-client's agents up to handle BLOCK_EXECUTION jobs alongside the
+  // standard proving jobs. The same `proverAgentCount` agents handle both — a
+  // composite circuit prover dispatches by job type.
+  const txProvider = p2pClient.getTxProvider();
+  const txFetcher: TxFetcher = async (txHashes, _opts) => {
+    const { txs, missingTxs } = await txProvider.getAvailableTxs(txHashes);
+    if (missingTxs.length > 0) {
+      throw new Error(`Execution agent: missing txs ${missingTxs.map(h => h.toString()).join(', ')}`);
+    }
+    const byHash = new Map(txs.map(tx => [tx.getTxHash().toString(), tx]));
+    return txHashes.map(h => {
+      const tx = byHash.get(h.toString());
+      if (!tx) {
+        throw new Error(`Execution agent: tx provider did not return tx ${h.toString()}`);
+      }
+      return tx;
+    });
+  };
+  const publicProcessorFactory = new PublicProcessorFactory(archiver, dateProvider, telemetry, log.getBindings());
+
+  const prover = await createProverClient(proverClientConfig, worldStateSynchronizer, broker, telemetry, {
+    publicProcessorFactory,
+    txFetcher,
+  });
 
   const { l1RpcUrls: rpcUrls, l1ChainId: chainId } = config;
   const chain = createEthereumChain(rpcUrls, chainId);

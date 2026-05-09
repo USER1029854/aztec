@@ -1,16 +1,16 @@
 import {
-  AVM_V2_PROOF_LENGTH_IN_FIELDS_PADDED,
   NESTED_RECURSIVE_PROOF_LENGTH,
   NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH,
   RECURSIVE_PROOF_LENGTH,
 } from '@aztec/constants';
-import { EpochNumber, EpochNumberSchema } from '@aztec/foundation/branded-types';
+import { type BlockNumber, EpochNumber, EpochNumberSchema, type SlotNumber } from '@aztec/foundation/branded-types';
 import type { ZodFor } from '@aztec/foundation/schemas';
 
 import { z } from 'zod';
 
-import { AvmCircuitInputs } from '../avm/avm.js';
-import { AvmProvingRequestSchema } from '../avm/avm_proving_request.js';
+import { AvmProvingInputs, AvmProvingResult } from '../block_execution/avm_proving_job.js';
+import { BlockExecutionInputs } from '../block_execution/block_execution_inputs.js';
+import { BlockExecutionResult } from '../block_execution/block_execution_result.js';
 import { ParityBasePrivateInputs } from '../parity/parity_base_private_inputs.js';
 import { ParityPublicInputs } from '../parity/parity_public_inputs.js';
 import { ParityRootPrivateInputs } from '../parity/parity_root_private_inputs.js';
@@ -80,7 +80,7 @@ export function makePublicInputsAndRecursiveProof<T, N extends number = typeof N
 }
 
 export const ProvingJobInputs = z.discriminatedUnion('type', [
-  AvmProvingRequestSchema,
+  z.object({ type: z.literal(ProvingRequestType.PUBLIC_VM), inputs: AvmProvingInputs.schema }),
   z.object({ type: z.literal(ProvingRequestType.PARITY_BASE), inputs: ParityBasePrivateInputs.schema }),
   z.object({ type: z.literal(ProvingRequestType.PARITY_ROOT), inputs: ParityRootPrivateInputs.schema }),
   z.object({
@@ -131,12 +131,13 @@ export const ProvingJobInputs = z.discriminatedUnion('type', [
     inputs: CheckpointMergeRollupPrivateInputs.schema,
   }),
   z.object({ type: z.literal(ProvingRequestType.ROOT_ROLLUP), inputs: RootRollupPrivateInputs.schema }),
+  z.object({ type: z.literal(ProvingRequestType.BLOCK_EXECUTION), inputs: BlockExecutionInputs.schema }),
 ]);
 
 export function getProvingJobInputClassFor(type: ProvingRequestType) {
   switch (type) {
     case ProvingRequestType.PUBLIC_VM:
-      return AvmCircuitInputs;
+      return AvmProvingInputs;
     case ProvingRequestType.PUBLIC_CHONK_VERIFIER:
       return PublicChonkVerifierPrivateInputs;
     case ProvingRequestType.PRIVATE_TX_BASE_ROLLUP:
@@ -171,6 +172,8 @@ export function getProvingJobInputClassFor(type: ProvingRequestType) {
       return ParityBasePrivateInputs;
     case ProvingRequestType.PARITY_ROOT:
       return ParityRootPrivateInputs;
+    case ProvingRequestType.BLOCK_EXECUTION:
+      return BlockExecutionInputs;
     default: {
       const _exhaustive: never = type;
       throw new Error(`Cannot find circuit inputs class for proving type ${type}`);
@@ -181,7 +184,7 @@ export function getProvingJobInputClassFor(type: ProvingRequestType) {
 export type ProvingJobInputs = z.infer<typeof ProvingJobInputs>;
 
 export type ProvingJobInputsMap = {
-  [ProvingRequestType.PUBLIC_VM]: AvmCircuitInputs;
+  [ProvingRequestType.PUBLIC_VM]: AvmProvingInputs;
   [ProvingRequestType.PUBLIC_CHONK_VERIFIER]: PublicChonkVerifierPrivateInputs;
   [ProvingRequestType.PRIVATE_TX_BASE_ROLLUP]: PrivateTxBaseRollupPrivateInputs;
   [ProvingRequestType.PUBLIC_TX_BASE_ROLLUP]: PublicTxBaseRollupPrivateInputs;
@@ -199,12 +202,13 @@ export type ProvingJobInputsMap = {
   [ProvingRequestType.ROOT_ROLLUP]: RootRollupPrivateInputs;
   [ProvingRequestType.PARITY_BASE]: ParityBasePrivateInputs;
   [ProvingRequestType.PARITY_ROOT]: ParityRootPrivateInputs;
+  [ProvingRequestType.BLOCK_EXECUTION]: BlockExecutionInputs;
 };
 
 export const ProvingJobResult = z.discriminatedUnion('type', [
   z.object({
     type: z.literal(ProvingRequestType.PUBLIC_VM),
-    result: RecursiveProof.schemaFor(AVM_V2_PROOF_LENGTH_IN_FIELDS_PADDED),
+    result: AvmProvingResult.schema,
   }),
   z.object({
     type: z.literal(ProvingRequestType.PUBLIC_CHONK_VERIFIER),
@@ -316,10 +320,14 @@ export const ProvingJobResult = z.discriminatedUnion('type', [
     type: z.literal(ProvingRequestType.PARITY_ROOT),
     result: schemaForPublicInputsAndRecursiveProof(ParityPublicInputs.schema, NESTED_RECURSIVE_PROOF_LENGTH),
   }),
+  z.object({
+    type: z.literal(ProvingRequestType.BLOCK_EXECUTION),
+    result: BlockExecutionResult.schema,
+  }),
 ]);
 export type ProvingJobResult = z.infer<typeof ProvingJobResult>;
 export type ProvingJobResultsMap = {
-  [ProvingRequestType.PUBLIC_VM]: RecursiveProof<typeof AVM_V2_PROOF_LENGTH_IN_FIELDS_PADDED>;
+  [ProvingRequestType.PUBLIC_VM]: AvmProvingResult;
   [ProvingRequestType.PUBLIC_CHONK_VERIFIER]: PublicInputsAndRecursiveProof<
     PublicChonkVerifierPublicInputs,
     typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH
@@ -382,6 +390,7 @@ export type ProvingJobResultsMap = {
     ParityPublicInputs,
     typeof NESTED_RECURSIVE_PROOF_LENGTH
   >;
+  [ProvingRequestType.BLOCK_EXECUTION]: BlockExecutionResult;
 };
 
 export type ProvingRequestResultFor<T extends ProvingRequestType> = { type: T; result: ProvingJobResultsMap[T] };
@@ -409,6 +418,28 @@ export const ProvingJob: z.ZodType<ProvingJobShape, z.ZodTypeDef, any> = z.objec
 
 export const makeProvingJobId = (epochNumber: EpochNumber, type: ProvingRequestType, inputsHash: string) => {
   return `${epochNumber}:${ProvingRequestType[type]}:${inputsHash}`;
+};
+
+/**
+ * Build a deterministic job ID for a proving job whose result is produced by re-execution
+ * of an L2 block (e.g. AVM proofs). The orchestrator and the execution agent both compute
+ * the same ID from `(epoch, blockNumber, slotNumber, txIndex, type)` and never have to
+ * exchange any data to agree on it. Distinct from `makeProvingJobId` which hashes inputs.
+ *
+ * The format keeps `epochNumber` as the first colon-separated segment so
+ * `getEpochFromProvingJobId` continues to work.
+ */
+export const makeExecutionResultJobId = (
+  epochNumber: EpochNumber,
+  blockNumber: BlockNumber,
+  slotNumber: SlotNumber,
+  txIndex: number,
+  type: ProvingRequestType,
+): ProvingJobId => {
+  if (!Number.isSafeInteger(txIndex) || txIndex < 0) {
+    throw new Error(`txIndex must be a non-negative safe integer, got ${txIndex}`);
+  }
+  return `${epochNumber}:${ProvingRequestType[type]}:exec-${blockNumber}-${slotNumber}-${txIndex}`;
 };
 
 export const getEpochFromProvingJobId = (id: ProvingJobId): EpochNumber => {
