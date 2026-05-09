@@ -16,6 +16,7 @@ import { pushTestData } from '@aztec/foundation/testing';
 import { elapsed } from '@aztec/foundation/timer';
 import type { TreeNodeLocation } from '@aztec/foundation/trees';
 import { EthAddress } from '@aztec/stdlib/block';
+import { AvmProvingInputs, type AvmProvingResult, type BlockExecutionResult } from '@aztec/stdlib/block_execution';
 import type {
   ForkMerkleTreeOperations,
   MerkleTreeWriteOperations,
@@ -23,7 +24,7 @@ import type {
   ReadonlyWorldStateAccess,
   ServerCircuitProver,
 } from '@aztec/stdlib/interfaces/server';
-import type { Proof } from '@aztec/stdlib/proofs';
+import { type Proof, ProofDataForFixedVk } from '@aztec/stdlib/proofs';
 import {
   type BaseRollupHints,
   BlockRootEmptyTxFirstRollupPrivateInputs,
@@ -35,7 +36,9 @@ import {
   PrivateTxBaseRollupPrivateInputs,
   PublicChonkVerifierPrivateInputs,
   PublicChonkVerifierPublicInputs,
+  PublicTxBaseRollupPrivateInputs,
   RootRollupPublicInputs,
+  type TxRollupPublicInputs,
 } from '@aztec/stdlib/rollup';
 import type { CircuitName } from '@aztec/stdlib/stats';
 import { type AppendOnlyTreeSnapshot, MerkleTreeId } from '@aztec/stdlib/trees';
@@ -60,6 +63,7 @@ import {
   getSubtreeSiblingPath,
   getTreeSnapshot,
   insertSideEffectsAndBuildBaseRollupHints,
+  toProofData,
   validatePartialState,
   validateTx,
 } from './block-building-helpers.js';
@@ -80,6 +84,26 @@ import { TxProvingState } from './tx-proving-state.js';
  *
  * The proving implementation is determined by the provided prover. This could be for example a local prover or a remote prover pool.
  */
+
+/**
+ * Callbacks the orchestrator's offloaded-execution path uses to obtain agent-produced
+ * proofs without enqueueing them itself. Each callback is invoked once per applicable
+ * tx and is expected to resolve when the broker reports the deterministic-ID job
+ * complete.
+ */
+export type BlockExecutionWatchers = {
+  /** Resolves with the agent-enqueued PRIVATE_TX_BASE_ROLLUP proof for the given tx index. */
+  expectPrivateBaseRollupProofForTx: (
+    txIndex: number,
+    signal: AbortSignal,
+  ) => Promise<PublicInputsAndRecursiveProof<TxRollupPublicInputs, typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH>>;
+  /**
+   * Resolves with the agent-enqueued PUBLIC_VM proof for the given tx index. The result
+   * carries the per-tx execution data passenger the orchestrator needs to enqueue
+   * `PUBLIC_TX_BASE_ROLLUP`.
+   */
+  expectAvmProofForTx: (txIndex: number, signal: AbortSignal) => Promise<AvmProvingResult>;
+};
 
 /**
  * The orchestrator, managing the flow of recursive proving operations required to build the rollup proof tree.
@@ -353,7 +377,124 @@ export class ProvingOrchestrator extends ProvingScheduler {
   @trackSpan('ProvingOrchestrator.addTxs', txs => ({
     [Attributes.BLOCK_TXS_COUNT]: txs.length,
   }))
-  public async addTxs(txs: ProcessedTx[]): Promise<void> {
+  public addTxs(txs: ProcessedTx[]): Promise<void> {
+    return this.addProcessedTxsToBlock(txs, (provingState, txIndex) => this.enqueueVM(provingState, txIndex));
+  }
+
+  /**
+   * Adds raw `Tx` objects to the orchestrator for an offloaded-execution block. The
+   * orchestrator does not run `prepareBaseRollupInputs` or hold a per-block fork in
+   * this path — the execution agent has already produced the per-tx base-rollup
+   * hints. The supplied `watchers` provide the per-tx proofs:
+   *
+   * - For each private-only tx: the agent enqueues `PRIVATE_TX_BASE_ROLLUP` directly
+   *   under a deterministic ID; `watchers.expectPrivateBaseRollupProofForTx` resolves
+   *   when that proof is ready, and the orchestrator pipes it into the merge tree.
+   * - For each public tx: the orchestrator enqueues the chonk verifier itself (it has
+   *   the original `Tx` data); `watchers.expectAvmProofForTx` resolves once the
+   *   agent-enqueued AVM job completes, returning both the proof and the
+   *   `BlockExecutionTxData` passenger. Once chonk verifier and AVM are both ready,
+   *   the orchestrator builds `PublicTxBaseRollupPrivateInputs` from the passenger
+   *   hints + the two proofs and enqueues `PUBLIC_TX_BASE_ROLLUP`.
+   *
+   * Block-level summary state (end sponge, end state, total fees / mana) is supplied
+   * separately via {@link setBlockSummary} once the BLOCK_EXECUTION job completes —
+   * this keeps the per-tx proving DAG decoupled from the block-aggregation step.
+   */
+  @trackSpan('ProvingOrchestrator.addBlockForExecution', (_blockNumber, txs) => ({
+    [Attributes.BLOCK_TXS_COUNT]: txs.length,
+  }))
+  public addBlockForExecution(blockNumber: BlockNumber, txs: Tx[], watchers: BlockExecutionWatchers): Promise<void> {
+    if (!this.provingState) {
+      return Promise.reject(new Error('Empty epoch proving state. Call startNewEpoch before adding txs.'));
+    }
+    const provingState = this.provingState.getBlockProvingStateByBlockNumber(blockNumber);
+    if (!provingState) {
+      return Promise.reject(new Error(`Proving state for block ${blockNumber} not found. Call startNewBlock first.`));
+    }
+    if (provingState.totalNumTxs !== txs.length) {
+      return Promise.reject(
+        new Error(
+          `Block ${blockNumber} should be filled with ${provingState.totalNumTxs} txs. Received ${txs.length} txs.`,
+        ),
+      );
+    }
+
+    this.logger.info(`Setting up offloaded execution watchers for ${txs.length} txs in block ${blockNumber}`);
+
+    for (let txIndex = 0; txIndex < txs.length; txIndex++) {
+      const tx = txs[txIndex];
+      if (tx.data.forPublic) {
+        this.driveOffloadedPublicBaseRollup(provingState, txIndex, tx, watchers.expectAvmProofForTx);
+      } else {
+        this.watchOffloadedPrivateBaseRollup(provingState, txIndex, watchers.expectPrivateBaseRollupProofForTx);
+      }
+    }
+    return Promise.resolve();
+  }
+
+  /**
+   * Returns the start-of-block sponge-blob accumulator for the given block. For the
+   * first block of a checkpoint this is the empty sponge; for subsequent blocks it
+   * is the previous block's end sponge (set via `applyBlockExecutionResult`).
+   */
+  public getBlockStartSpongeBlob(blockNumber: BlockNumber): SpongeBlob {
+    if (!this.provingState) {
+      throw new Error('Empty epoch proving state. Call startNewEpoch first.');
+    }
+    const provingState = this.provingState.getBlockProvingStateByBlockNumber(blockNumber);
+    if (!provingState) {
+      throw new Error(`Proving state for block ${blockNumber} not found.`);
+    }
+    return provingState.getStartSpongeBlob();
+  }
+
+  /**
+   * Applies the per-block summary returned by the execution agent to the orchestrator's
+   * `BlockProvingState`. Sets the end state, end-sponge-blob (after absorbing block-end
+   * blob fields, mirroring the legacy `addTxs` flow), and the per-block aggregate
+   * (total fees, total mana used, per-tx effects). Must be called once per block in the
+   * offloaded path before `setBlockCompleted`.
+   */
+  public async applyBlockExecutionResult(blockNumber: BlockNumber, result: BlockExecutionResult): Promise<void> {
+    if (!this.provingState) {
+      throw new Error('Empty epoch proving state. Call startNewEpoch before applying execution results.');
+    }
+    const provingState = this.provingState.getBlockProvingStateByBlockNumber(blockNumber);
+    if (!provingState) {
+      throw new Error(`Proving state for block ${blockNumber} not found.`);
+    }
+
+    provingState.setBlockSummary({
+      txEffects: result.txEffects,
+      totalFees: result.totalFees,
+      totalManaUsed: result.totalManaUsed.toBigInt(),
+    });
+    provingState.setEndState(result.endState);
+
+    // Absorb the block-end blob fields the legacy addTxs flow would have absorbed,
+    // then commit the resulting end-sponge-blob.
+    const endSpongeBlob = result.endSpongeBlob.clone();
+    const blockEndBlobFields = provingState.getBlockEndBlobFields();
+    await endSpongeBlob.absorb(blockEndBlobFields);
+    provingState.setEndSpongeBlob(endSpongeBlob);
+
+    // Try to accumulate the out hashes and blobs as far as we can.
+    await this.provingState.accumulateCheckpointOutHashes();
+    await this.provingState.setBlobAccumulators();
+  }
+
+  /**
+   * Shared implementation of {@link addTxs} and {@link addBlockForExecution}. Walks
+   * each tx in order, prepares base-rollup inputs (mutating the orchestrator's fork),
+   * creates a `TxProvingState`, and dispatches the per-tx proving work. The `obtainAvmProof`
+   * callback decides how the AVM proof is obtained for public txs — either by enqueuing
+   * a new proving job or by awaiting a pre-enqueued deterministic-ID job.
+   */
+  private async addProcessedTxsToBlock(
+    txs: ProcessedTx[],
+    obtainAvmProof: (provingState: BlockProvingState, txIndex: number) => void,
+  ): Promise<void> {
     if (!this.provingState) {
       throw new Error(`Empty epoch proving state. Call startNewEpoch before adding txs.`);
     }
@@ -361,7 +502,7 @@ export class ProvingOrchestrator extends ProvingScheduler {
     if (!txs.length) {
       // To avoid an ugly throw below. If we require an empty block, we can just call setBlockCompleted
       // on a block with no txs. We cannot do that here because we cannot find the blockNumber without any txs.
-      this.logger.warn(`Provided no txs to orchestrator addTxs.`);
+      this.logger.warn(`Provided no txs to orchestrator.`);
       return;
     }
 
@@ -417,8 +558,8 @@ export class ProvingOrchestrator extends ProvingScheduler {
         const txIndex = provingState.addNewTx(txProvingState);
         if (txProvingState.requireAvmProof) {
           this.getOrEnqueueChonkVerifier(provingState, txIndex);
-          this.logger.debug(`Enqueueing public VM for tx ${txIndex}`);
-          this.enqueueVM(provingState, txIndex);
+          this.logger.debug(`Setting up AVM proof for tx ${txIndex}`);
+          obtainAvmProof(provingState, txIndex);
         } else {
           this.logger.debug(`Enqueueing base rollup for private-only tx ${txIndex}`);
           this.enqueueBaseRollup(provingState, txIndex);
@@ -1264,8 +1405,10 @@ export class ProvingOrchestrator extends ProvingScheduler {
         [Attributes.TX_HASH]: txProvingState.processedTx.hash.toString(),
       },
       async (signal: AbortSignal) => {
-        const inputs = txProvingState.getAvmInputs();
-        return await this.prover.getAvmProof(inputs, signal, provingState.epochNumber);
+        const avmCircuitInputs = txProvingState.getAvmInputs();
+        const inputs = AvmProvingInputs.fromAvmCircuitInputs(avmCircuitInputs);
+        const result = await this.prover.getAvmProof(inputs, signal, provingState.epochNumber);
+        return result.proof;
       },
     );
 
@@ -1274,6 +1417,154 @@ export class ProvingOrchestrator extends ProvingScheduler {
       txProvingState.setAvmProof(proof);
       this.checkAndEnqueueBaseRollup(provingState, txIndex);
     });
+  }
+
+  /**
+   * Watches a `PRIVATE_TX_BASE_ROLLUP` proof the execution agent has enqueued under
+   * a deterministic ID. When the proof arrives the orchestrator records it on the
+   * proving state's merge tree just as if `enqueueBaseRollup` had produced it.
+   */
+  private watchOffloadedPrivateBaseRollup(
+    provingState: BlockProvingState,
+    txIndex: number,
+    expectPrivateBaseRollupProofForTx: BlockExecutionWatchers['expectPrivateBaseRollupProofForTx'],
+  ) {
+    if (!provingState.verifyState()) {
+      this.logger.debug(`Not awaiting private base rollup proof for tx ${txIndex} as state is no longer valid`);
+      return;
+    }
+    if (!provingState.tryStartProvingBase(txIndex)) {
+      this.logger.debug(`Base rollup for tx ${txIndex} already started.`);
+      return;
+    }
+
+    const awaitProof = wrapCallbackInSpan(
+      this.tracer,
+      'ProvingOrchestrator.expectPrivateBaseRollupProof',
+      { [Attributes.PROTOCOL_CIRCUIT_NAME]: 'rollup-tx-base-private' satisfies CircuitName },
+      (signal: AbortSignal) => expectPrivateBaseRollupProofForTx(txIndex, signal),
+    );
+
+    this.deferredProving(provingState, awaitProof, result => {
+      this.logger.debug(`Received offloaded private base rollup proof for tx index: ${txIndex}`);
+      const leafLocation = provingState.setBaseRollupProof(txIndex, result);
+      if (provingState.totalNumTxs === 1) {
+        this.checkAndEnqueueBlockRootRollup(provingState);
+      } else {
+        this.checkAndEnqueueNextMergeRollup(provingState, leafLocation);
+      }
+    });
+  }
+
+  /**
+   * Drives the orchestrator-side public-tx base-rollup pipeline for an offloaded
+   * execution: enqueues the chonk verifier from the raw `Tx`, awaits the
+   * agent-enqueued AVM proving job (which carries the per-tx execution data
+   * passenger), then assembles `PublicTxBaseRollupPrivateInputs` and enqueues
+   * `PUBLIC_TX_BASE_ROLLUP` itself.
+   */
+  private driveOffloadedPublicBaseRollup(
+    provingState: BlockProvingState,
+    txIndex: number,
+    tx: Tx,
+    expectAvmProofForTx: BlockExecutionWatchers['expectAvmProofForTx'],
+  ) {
+    if (!provingState.verifyState()) {
+      this.logger.debug(`Not driving offloaded public base rollup for tx ${txIndex} as state is no longer valid`);
+      return;
+    }
+
+    const txHash = tx.getTxHash().toString();
+    const chonkPromise = this.startChonkVerifierForTx(provingState, txHash, tx);
+
+    const awaitAvm = wrapCallbackInSpan(
+      this.tracer,
+      'ProvingOrchestrator.expectAvmProof',
+      { [Attributes.TX_HASH]: txHash },
+      (signal: AbortSignal) => expectAvmProofForTx(txIndex, signal),
+    );
+
+    this.deferredProving(provingState, awaitAvm, async avmResult => {
+      this.logger.debug(`Received offloaded AVM proof for tx index: ${txIndex}`, { txHash });
+      if (!avmResult.executionTxData) {
+        provingState.reject(`AVM proof for tx ${txIndex} arrived without execution-tx-data passenger`);
+        return;
+      }
+      const chonkResult = await chonkPromise;
+      if (!provingState.verifyState()) {
+        return;
+      }
+      this.enqueuePublicBaseRollupForOffloadedTx(provingState, txIndex, txHash, avmResult, chonkResult);
+    });
+  }
+
+  private startChonkVerifierForTx(
+    provingState: BlockProvingState,
+    txHash: string,
+    tx: Tx,
+  ): Promise<
+    PublicInputsAndRecursiveProof<PublicChonkVerifierPublicInputs, typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH>
+  > {
+    const cached = this.provingState?.cachedChonkVerifierProofs.get(txHash);
+    if (cached) {
+      return cached;
+    }
+    const inputs = getPublicChonkVerifierPrivateInputsFromTx(tx, this.proverId.toField());
+    const deferred =
+      promiseWithResolvers<
+        PublicInputsAndRecursiveProof<PublicChonkVerifierPublicInputs, typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH>
+      >();
+    deferred.promise.catch(() => {});
+    this.doEnqueueChonkVerifier(txHash, inputs, proof => {
+      this.provingState?.cachedChonkVerifierProofs.delete(txHash);
+      deferred.resolve(proof);
+    });
+    this.provingState!.cachedChonkVerifierProofs.set(txHash, deferred.promise);
+    return deferred.promise;
+  }
+
+  private enqueuePublicBaseRollupForOffloadedTx(
+    provingState: BlockProvingState,
+    txIndex: number,
+    txHash: string,
+    avmResult: AvmProvingResult,
+    chonkResult: PublicInputsAndRecursiveProof<
+      PublicChonkVerifierPublicInputs,
+      typeof NESTED_RECURSIVE_ROLLUP_HONK_PROOF_LENGTH
+    >,
+  ) {
+    if (!provingState.tryStartProvingBase(txIndex)) {
+      this.logger.debug(`Public base rollup for tx ${txIndex} already started.`);
+      return;
+    }
+
+    const baseRollupHints = avmResult.executionTxData!.baseRollupHints;
+    const avmCircuitPublicInputs = avmResult.executionTxData!.avmCircuitPublicInputs;
+    const publicChonkVerifierProofData = toProofData(chonkResult);
+    const avmProofData = new ProofDataForFixedVk(avmCircuitPublicInputs, avmResult.proof);
+    const inputs = new PublicTxBaseRollupPrivateInputs(publicChonkVerifierProofData, avmProofData, baseRollupHints);
+
+    this.deferredProving(
+      provingState,
+      wrapCallbackInSpan(
+        this.tracer,
+        'ProvingOrchestrator.prover.getPublicTxBaseRollupProof',
+        {
+          [Attributes.TX_HASH]: txHash,
+          [Attributes.PROTOCOL_CIRCUIT_NAME]: 'rollup-tx-base-public' satisfies CircuitName,
+        },
+        signal => this.prover.getPublicTxBaseRollupProof(inputs, signal, provingState.epochNumber),
+      ),
+      result => {
+        this.logger.debug(`Received public base rollup proof for offloaded tx ${txIndex}`, { txHash });
+        const leafLocation = provingState.setBaseRollupProof(txIndex, result);
+        if (provingState.totalNumTxs === 1) {
+          this.checkAndEnqueueBlockRootRollup(provingState);
+        } else {
+          this.checkAndEnqueueNextMergeRollup(provingState, leafLocation);
+        }
+      },
+    );
   }
 
   protected checkAndEnqueueBaseRollup(provingState: BlockProvingState, txIndex: number) {

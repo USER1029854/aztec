@@ -202,6 +202,10 @@ export class ProvingJobController {
         return await this.circuitProver.getRootParityProof(inputs, signal, this.epochNumber);
       }
 
+      case ProvingRequestType.BLOCK_EXECUTION: {
+        return await this.circuitProver.executeBlock(inputs, signal, this.epochNumber);
+      }
+
       default: {
         const _exhaustive: never = type;
         return Promise.reject(new Error(`Invalid proof request type: ${type}`));
