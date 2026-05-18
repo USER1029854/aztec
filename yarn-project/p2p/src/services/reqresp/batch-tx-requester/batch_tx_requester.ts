@@ -21,6 +21,7 @@ import {
 import type { BatchTxRequesterLibP2PService, BatchTxRequesterOptions, ITxMetadataCollection } from './interface.js';
 import { MissingTxMetadataCollection } from './missing_txs.js';
 import { type IPeerCollection, PeerCollection } from './peer_collection.js';
+import { TxValidationQueue } from './tx_validation_queue.js';
 import { BatchRequestTxValidator, type IBatchRequestTxValidator } from './tx_validator.js';
 
 /*
@@ -52,6 +53,7 @@ export class BatchTxRequester {
   private readonly smartRequesterSemaphore: ISemaphore;
   private readonly txQueue: FifoMemoryQueue<Tx>;
   private readonly txValidator: IBatchRequestTxValidator;
+  private readonly validationQueue: TxValidationQueue;
   private readonly smartParallelWorkerCount: number;
   private readonly dumbParallelWorkerCount: number;
   private readonly txBatchSize: number;
@@ -94,6 +96,7 @@ export class BatchTxRequester {
     }
     this.txsMetadata = new MissingTxMetadataCollection(requestTracker, this.txBatchSize);
     this.smartRequesterSemaphore = this.opts.semaphore ?? new Semaphore(0);
+    this.validationQueue = new TxValidationQueue(this.txValidator, this.logger);
   }
 
   /*
@@ -476,64 +479,62 @@ export class BatchTxRequester {
    * */
   private async handleSuccessResponseFromPeer(peerId: PeerId, response: BlockTxsResponse) {
     this.logger.debug(`Received txs: ${response.txs.length} from peer ${peerId.toString()} `);
-    await this.handleReceivedTxs(peerId, response.txs);
+    const hasInvalid = await this.handleReceivedTxs(peerId, response.txs);
+
+    // A successful response with no invalid txs redeems the peer, even if all
+    // their txs were already accepted from other peers. Invalid txs are
+    // penalized individually by the validation queue.
+    if (!hasInvalid) {
+      this.peers.unMarkPeerAsBad(peerId);
+    }
 
     this.decideIfPeerIsSmart(peerId, response);
   }
 
-  /*
-   * Handles received txs.
-   * Transactions are validated and then put on async queue
-   * to be yielded by main running loop
-   * */
-  private async handleReceivedTxs(peerId: PeerId, txs: TxArray) {
+  /**
+   * Handles received txs by submitting them to the validation queue.
+   * The queue validates copies of the same tx hash serially: the first valid copy is
+   * accepted, subsequent copies are silently ignored, and invalid copies cause the
+   * sending peer to be penalized.
+   *
+   * @returns true if any tx from this peer was invalid.
+   */
+  private async handleReceivedTxs(peerId: PeerId, txs: TxArray): Promise<boolean> {
     const newTxs = txs.filter(tx => !this.txsMetadata.alreadyFetched(tx.txHash));
 
     if (newTxs.length === 0) {
-      return;
+      return false;
     }
 
-    //TODO: this validation can be slow, maybe spawn worker just for validation
-    // We could use the async queue for communication.
-    const validationResults = await Promise.allSettled(
-      newTxs.map(async tx => ({
-        tx,
-        isValid: (await this.txValidator.validateRequestedTx(tx)).result === 'valid',
-      })),
-    );
+    const outcomes = await this.validationQueue.submit(peerId, newTxs);
 
-    let hasInvalidTx = false;
-    validationResults.forEach(result => {
-      if (result.status === 'fulfilled' && result.value.isValid) {
-        if (this.txsMetadata.markFetched(peerId, result.value.tx)) {
-          this.txQueue.put(result.value.tx);
+    let hasInvalid = false;
+    for (const outcome of outcomes) {
+      if (outcome.status === 'accepted') {
+        if (this.txsMetadata.markFetched(peerId, outcome.tx)) {
+          this.txQueue.put(outcome.tx);
         }
-      } else {
-        hasInvalidTx = true;
+      } else if (outcome.status === 'invalid') {
+        hasInvalid = true;
       }
-    });
+    }
 
-    if (hasInvalidTx) {
-      this.logger.warn(`Penalizing peer ${peerId.toString()} for sending invalid transactions in batch response`, {
-        peerId,
-      });
+    if (hasInvalid) {
       this.peers.penalisePeer(peerId, PeerErrorSeverity.LowToleranceError);
-    } else {
-      // If we have received successful response from the peer, they have "redeemed" themselves and not considered bad anymore
-      this.peers.unMarkPeerAsBad(peerId);
     }
 
     const missingTxHashes = this.txsMetadata.getMissingTxHashes();
     if (missingTxHashes.size === 0) {
-      // wake sleepers so they can see shouldStop() and exit before waiting on timeout
       this.unlockSmartRequesterSemaphores();
     } else {
       this.logger.trace(
-        `Missing txs: ${Array.from(this.txsMetadata.getMissingTxHashes())
+        `Missing txs: ${Array.from(missingTxHashes)
           .map(tx => tx.toString())
           .join(', ')}`,
       );
     }
+
+    return hasInvalid;
   }
 
   /*
