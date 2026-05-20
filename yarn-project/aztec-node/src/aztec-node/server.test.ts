@@ -103,6 +103,7 @@ describe('aztec node', () => {
   let node: TestAztecNodeService;
   let feePayer: AztecAddress;
   let epochCache: EpochCache;
+  let dateProvider: MockDateProvider;
   let nodeConfig: AztecNodeConfig;
 
   const chainId = new Fr(12345);
@@ -203,11 +204,12 @@ describe('aztec node', () => {
     // We never request any info from the rollup contract here, since only the `getEpochAndSlotInNextL1Slot` method
     // on the epoch cache is used so a simple mock will suffice.
     const rollupContract = mock<RollupContract>();
+    dateProvider = new MockDateProvider();
     // We pass MockDateProvider to the epoch cache to have control over the next slot timestamp
     epochCache = new EpochCache(
       rollupContract,
       { ...EmptyL1RollupConstants, lagInEpochsForValidatorSet: 0, lagInEpochsForRandao: 0 },
-      new MockDateProvider(),
+      dateProvider,
     );
 
     node = new TestAztecNodeService(
@@ -229,6 +231,7 @@ describe('aztec node', () => {
       globalVariablesBuilder,
       feeProvider,
       epochCache,
+      dateProvider,
       getPackageVersion(),
       new TestCircuitVerifier(),
       new TestCircuitVerifier(),
@@ -673,14 +676,6 @@ describe('aztec node', () => {
     });
   });
 
-  describe('simulatePublicCalls', () => {
-    it('refuses to simulate public calls if the gas limit is too high', async () => {
-      const tx = await mockTxForRollup(0x10000);
-      unfreeze(tx.data.constants.txContext.gasSettings.gasLimits).l2Gas = 1e12;
-      await expect(node.simulatePublicCalls(tx)).rejects.toThrow(/gas/i);
-    });
-  });
-
   describe('reloadKeystore', () => {
     it('throws BadRequestError if no file-based keystore directory is configured', async () => {
       // Default node has no keyStoreDirectory set
@@ -746,6 +741,7 @@ describe('aztec node', () => {
           globalVariablesBuilder,
           feeProvider,
           epochCache,
+          dateProvider,
           getPackageVersion(),
           new TestCircuitVerifier(),
           new TestCircuitVerifier(),
@@ -937,6 +933,7 @@ describe('aztec node', () => {
           globalVariablesBuilder,
           feeProvider,
           epochCache,
+          dateProvider,
           getPackageVersion(),
           new TestCircuitVerifier(),
           new TestCircuitVerifier(),
@@ -1009,6 +1006,7 @@ describe('aztec node', () => {
         globalVariablesBuilder,
         mock<FeeProvider>(),
         epochCache,
+        dateProvider,
         getPackageVersion(),
         new TestCircuitVerifier(),
         new TestCircuitVerifier(),
