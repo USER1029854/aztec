@@ -130,6 +130,7 @@ if(NOT FUZZING AND NOT WASM AND NOT BB_LITE)
     add_subdirectory(barretenberg/wsdb)
     add_subdirectory(barretenberg/wsdb_client)
     add_subdirectory(barretenberg/nodejs_module)
+    add_subdirectory(barretenberg/ignition_verification)
 endif()
 
 if(FUZZING_AVM)
