@@ -1483,6 +1483,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec/kv-store@workspace:kv-store"
   dependencies:
+    "@aztec/bb.js": "workspace:^"
     "@aztec/constants": "workspace:^"
     "@aztec/ethereum": "workspace:^"
     "@aztec/foundation": "workspace:^"
@@ -1525,7 +1526,6 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@aztec/native@workspace:native"
   dependencies:
-    "@aztec/bb.js": "workspace:^"
     "@aztec/foundation": "workspace:^"
     "@jest/globals": "npm:^30.0.0"
     "@types/jest": "npm:^30.0.0"
