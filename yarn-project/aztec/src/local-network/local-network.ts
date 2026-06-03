@@ -113,15 +113,17 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
   // in the setup allowlist so FPC-based fee payments work out of the box.
   const tokenAllowList = await getTokenAllowedSetupFunctions();
 
+  const envConfig = getConfigEnvVars();
   const aztecNodeConfig: AztecNodeConfig = {
-    ...getConfigEnvVars(),
+    ...envConfig,
     ...config,
     skipOrphanProposedBlockPruning: true,
     txPublicSetupAllowListExtend: [...tokenAllowList, ...(config.txPublicSetupAllowListExtend ?? [])],
-    // The local network runs against anvil with no committee, so it uses the deterministic
-    // AutomineSequencer, which owns L1 time control (warps the dateProvider and L1 timestamps to
-    // slot boundaries as it builds), replacing the deleted AnvilTestWatcher.
-    useAutomineSequencer: true,
+    // The standalone local network runs against anvil with no committee, so it defaults to the
+    // deterministic AutomineSequencer, which owns L1 time control (warps the dateProvider and L1
+    // timestamps to slot boundaries as it builds), replacing the deleted AnvilTestWatcher. When p2p
+    // is enabled we are connecting to an existing network, so keep the production sequencer.
+    useAutomineSequencer: config.useAutomineSequencer ?? !(config.p2pEnabled ?? envConfig.p2pEnabled),
   };
   const hdAccount = mnemonicToAccount(config.l1Mnemonic || DefaultMnemonic);
   if (
