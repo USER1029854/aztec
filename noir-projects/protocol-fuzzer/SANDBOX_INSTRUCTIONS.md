@@ -308,8 +308,10 @@ happens when using the old `nightly` tag (Jan 2026) with `AZTEC_SLOT_DURATION` e
 Use a dated nightly (`5.0.0-nightly.YYYYMMDD`) instead.
 
 ### "Block proposal initialize deadline cannot be negative"
-The slot duration is too short. Even with `SEQ_ENFORCE_TIME_TABLE=false`, the sequencer
-needs some minimum headroom. 5 seconds works; lower values may not.
+The slot duration is too short for the sequencer timetable. 5 seconds works; lower values may
+not. On images up to v5, `SEQ_ENFORCE_TIME_TABLE=false` relaxes (but does not remove) this
+requirement. From v6 that flag is gone and this error no longer applies: the local network runs
+the automine sequencer, which has no slot timetable.
 
 ## Architecture Notes
 

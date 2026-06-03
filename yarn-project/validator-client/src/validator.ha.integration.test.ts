@@ -224,6 +224,7 @@ describe('ValidatorClient HA Integration', () => {
     });
     const blockProposalValidator = new BlockProposalValidator(epochCache, consensusTimetable, {
       txsPermitted: true,
+      blockDurationMs: 3000,
       maxTxsPerBlock: undefined,
       signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
       clockDisparityMs: 500,

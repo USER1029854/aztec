@@ -132,6 +132,7 @@ export const ValidatorClientFullConfigSchema = zodFor<Omit<ValidatorClientFullCo
   ValidatorClientConfigSchema.extend({
     txPublicSetupAllowListExtend: z.array(AllowedElementSchema).optional(),
     broadcastInvalidBlockProposal: z.boolean().optional(),
+    blockDurationMs: z.number().positive().optional(),
     maxBlocksPerCheckpoint: z.number().positive().optional(),
     blockDurationMs: z.number().positive().optional(),
     slashBroadcastedInvalidBlockPenalty: schemas.BigInt,

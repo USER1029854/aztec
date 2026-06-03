@@ -12,6 +12,7 @@ export class BlockProposalValidator implements P2PValidator<BlockProposal> {
     timetable: ConsensusTimetable,
     opts: {
       txsPermitted: boolean;
+      blockDurationMs: number;
       maxTxsPerBlock?: number;
       maxBlocksPerCheckpoint?: number;
       skipSlotValidation?: boolean;

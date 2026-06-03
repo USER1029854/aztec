@@ -24,6 +24,7 @@ import {
 import type { AztecAddress } from '@aztec/stdlib/aztec-address';
 import type { CommitteeAttestationsAndSigners, L2BlockSink, L2BlockSource } from '@aztec/stdlib/block';
 import type { CheckpointReexecutionTracker } from '@aztec/stdlib/checkpoint';
+import { DEFAULT_BLOCK_DURATION_MS } from '@aztec/stdlib/config';
 import { getEpochAtSlot } from '@aztec/stdlib/epoch-helpers';
 import type {
   ITxProvider,
@@ -254,6 +255,7 @@ export class ValidatorClient extends (EventEmitter as new () => WatcherEmitter) 
     });
     const blockProposalValidator = new BlockProposalValidator(epochCache, consensusTimetable, {
       txsPermitted: !config.disableTransactions,
+      blockDurationMs: config.blockDurationMs ?? DEFAULT_BLOCK_DURATION_MS,
       maxTxsPerBlock: config.validateMaxTxsPerBlock,
       maxBlocksPerCheckpoint: config.maxBlocksPerCheckpoint,
       skipSlotValidation: config.skipProposalSlotValidation,

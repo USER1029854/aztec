@@ -14,6 +14,7 @@ import { type P2PConfig, p2pConfigMappings } from '@aztec/p2p/config';
 import { AztecAddress } from '@aztec/stdlib/aztec-address';
 import {
   type ChainConfig,
+  DEFAULT_BLOCK_DURATION_MS,
   DEFAULT_MAX_BLOCKS_PER_CHECKPOINT,
   type SequencerConfig,
   chainConfigMappings,
@@ -44,7 +45,7 @@ export const DefaultSequencerConfig = {
   publishTxsWithProposals: false,
   perBlockAllocationMultiplier: 1.2,
   redistributeCheckpointBudget: true,
-  enforceTimeTable: true,
+  blockDurationMs: DEFAULT_BLOCK_DURATION_MS,
   attestationPropagationTime: DEFAULT_P2P_PROPAGATION_TIME,
   secondsBeforeInvalidatingBlockAsCommitteeMember: 144, // 12 L1 blocks
   secondsBeforeInvalidatingBlockAsNonCommitteeMember: 432, // 36 L1 blocks
@@ -141,11 +142,6 @@ export const sequencerConfigMappings: ConfigMappingsType<SequencerConfig> = {
   acvmBinaryPath: {
     env: 'ACVM_BINARY_PATH',
     description: 'The path to the ACVM binary',
-  },
-  enforceTimeTable: {
-    env: 'SEQ_ENFORCE_TIME_TABLE',
-    description: 'Whether to enforce the time table when building blocks',
-    ...booleanConfigHelper(DefaultSequencerConfig.enforceTimeTable),
   },
   governanceProposerPayload: {
     env: 'GOVERNANCE_PROPOSER_PAYLOAD_ADDRESS',

@@ -1,4 +1,5 @@
 import { TopicType, createTopicString } from '@aztec/stdlib/p2p';
+import { DEFAULT_BLOCK_DURATION_MS } from '@aztec/stdlib/config';
 import {
   DEFAULT_CHECKPOINT_PROPOSAL_INIT_TIME,
   DEFAULT_CHECKPOINT_PROPOSAL_PREPARE_TIME,
@@ -24,7 +25,7 @@ import {
 
 /**
  * Builds a {@link ProposerTimetable} for scoring tests, mirroring how p2p builds it from config:
- * operational budgets fall back to the shared stdlib defaults and `enforce` is true.
+ * operational budgets fall back to the shared stdlib defaults.
  */
 function makeTimetable(opts: {
   slotDurationMs: number;
@@ -39,18 +40,16 @@ function makeTimetable(opts: {
       slotDuration: opts.slotDurationMs / 1000,
       ethereumSlotDuration: opts.ethereumSlotDuration,
     },
-    blockDuration: opts.blockDurationMs ? opts.blockDurationMs / 1000 : undefined,
+    blockDuration: (opts.blockDurationMs ?? DEFAULT_BLOCK_DURATION_MS) / 1000,
     minBlockDuration: DEFAULT_MIN_BLOCK_DURATION,
     p2pPropagationTime: opts.p2pPropagationTime ?? DEFAULT_P2P_PROPAGATION_TIME,
     checkpointProposalPrepareTime: opts.checkpointProposalPrepareTime ?? DEFAULT_CHECKPOINT_PROPOSAL_PREPARE_TIME,
     checkpointProposalInitTime: DEFAULT_CHECKPOINT_PROPOSAL_INIT_TIME,
-    enforce: true,
   });
 }
 
 describe('Topic Score Params', () => {
-  // Standard network parameters for testing (matching production values). The timetable defaults to
-  // single-block mode, so blocksPerSlot is 1 unless a test supplies a multi-block timetable.
+  // Standard network parameters for testing (matching production values).
   const standardParams = {
     slotDurationMs: 72000, // 72 seconds
     heartbeatIntervalMs: 700, // 700ms gossipsub heartbeat
@@ -59,10 +58,6 @@ describe('Topic Score Params', () => {
   };
 
   describe('max blocks per checkpoint from the proposer timetable', () => {
-    it('returns 1 when blockDuration is undefined (single block mode)', () => {
-      expect(makeTimetable({ slotDurationMs: 72000, ethereumSlotDuration: 12 }).getMaxBlocksPerCheckpoint()).toBe(1);
-    });
-
     it('matches the production worked example (10 blocks)', () => {
       // floor((72 - 6 - 2*2 - 1) / 6) = floor(61/6) = 10
       const timetable = makeTimetable({

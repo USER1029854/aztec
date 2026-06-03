@@ -332,7 +332,6 @@ describe('CheckpointProposalJob', () => {
 
     config = {
       ...DefaultSequencerConfig,
-      enforceTimeTable: true,
       maxTxsPerBlock: 4,
       minTxsPerBlock: 1,
       publishTxsWithProposals: false,
@@ -347,7 +346,6 @@ describe('CheckpointProposalJob', () => {
 
     timetable = makeProposerTimetable({
       l1Constants,
-      enforce: config.enforceTimeTable,
     });
 
     job = createCheckpointProposalJob();
@@ -379,7 +377,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
     });
@@ -506,7 +503,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
 
@@ -541,7 +537,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
 
@@ -583,7 +578,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
 
@@ -626,7 +620,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
 
@@ -670,7 +663,6 @@ describe('CheckpointProposalJob', () => {
       job.setTimetable(
         makeProposerTimetable({
           l1Constants,
-          enforce: config.enforceTimeTable,
         }),
       );
 
@@ -1336,7 +1328,6 @@ describe('CheckpointProposalJob', () => {
         makeProposerTimetable({
           l1Constants,
           blockDurationMs: 3000,
-          enforce: true,
         }),
       );
     });
@@ -1780,7 +1771,6 @@ describe('CheckpointProposalJob', () => {
         makeProposerTimetable({
           l1Constants,
           blockDurationMs: 3000,
-          enforce: true,
         }),
       );
 
@@ -1819,7 +1809,6 @@ describe('CheckpointProposalJob', () => {
         makeProposerTimetable({
           l1Constants,
           blockDurationMs: 3000,
-          enforce: true,
         }),
       );
 
