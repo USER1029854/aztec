@@ -36,7 +36,6 @@ import { type ProverNode, type ProverNodeDeps, createProverNode } from '@aztec/p
 import { createKeyStoreForProver } from '@aztec/prover-node/config';
 import {
   AutomineSequencer,
-  DefaultSequencerConfig,
   FeeProviderImpl,
   GlobalVariableBuilder,
   SequencerClient,
@@ -592,9 +591,7 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     try {
       // Default the orphan-prune grace window from the block build duration when unset, so the archiver
       // waits roughly one build slot for a proposed checkpoint to arrive before pruning a block-only tip.
-      config.orphanProposedBlockPruneGraceSeconds ??= Math.ceil(
-        (config.blockDurationMs ?? DefaultSequencerConfig.blockDurationMs) / 1000,
-      );
+      config.orphanProposedBlockPruneGraceSeconds ??= Math.ceil(config.blockDurationMs / 1000);
 
       // Create world-state first so we can retrieve the initial header before constructing the archiver.
       const nativeWs = await createWorldState(config, options.genesis);

@@ -5,7 +5,6 @@ import type { KeystoreManager } from '@aztec/node-keystore';
 import { BlockProposalValidator, type P2PClient } from '@aztec/p2p';
 import type { L2BlockSink, L2BlockSource } from '@aztec/stdlib/block';
 import type { CheckpointReexecutionTracker } from '@aztec/stdlib/checkpoint';
-import { DEFAULT_BLOCK_DURATION_MS } from '@aztec/stdlib/config';
 import type { ValidatorClientFullConfig, WorldStateSynchronizer } from '@aztec/stdlib/interfaces/server';
 import type { L1ToL2MessageSource } from '@aztec/stdlib/messaging';
 import { ConsensusTimetable } from '@aztec/stdlib/timetable';
@@ -40,7 +39,7 @@ export function createProposalHandler(
   });
   const blockProposalValidator = new BlockProposalValidator(deps.epochCache, consensusTimetable, {
     txsPermitted: !config.disableTransactions,
-    blockDurationMs: config.blockDurationMs ?? DEFAULT_BLOCK_DURATION_MS,
+    blockDurationMs: config.blockDurationMs,
     maxTxsPerBlock: config.validateMaxTxsPerBlock ?? config.validateMaxTxsPerCheckpoint,
     maxBlocksPerCheckpoint: config.maxBlocksPerCheckpoint,
     signatureContext: {
