@@ -117,11 +117,11 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
     ...config,
     skipOrphanProposedBlockPruning: true,
     txPublicSetupAllowListExtend: [...tokenAllowList, ...(config.txPublicSetupAllowListExtend ?? [])],
-    // The standalone local network runs against anvil with no committee, so it defaults to the
-    // deterministic AutomineSequencer, which owns L1 time control (warps the dateProvider and L1
-    // timestamps to slot boundaries as it builds), replacing the deleted AnvilTestWatcher. When p2p
-    // is enabled we are connecting to an existing network, so keep the production sequencer.
-    useAutomineSequencer: config.useAutomineSequencer ?? !(config.p2pEnabled ?? envConfig.p2pEnabled),
+    // The local network runs against anvil with no committee, so it defaults to the deterministic
+    // AutomineSequencer, which owns L1 time control (warps the dateProvider and L1 timestamps to slot
+    // boundaries as it builds), replacing the deleted AnvilTestWatcher. This remains true when p2p is
+    // enabled for local peer testing; local-network is not a mode for connecting to an existing network.
+    useAutomineSequencer: config.useAutomineSequencer ?? true,
   };
   const hdAccount = mnemonicToAccount(config.l1Mnemonic || DefaultMnemonic);
   if (
@@ -145,7 +145,7 @@ export async function createLocalNetwork(config: Partial<LocalNetworkConfig> = {
   const initialAccounts = await (async () => {
     if (config.testAccounts === true || config.testAccounts === undefined) {
       if (aztecNodeConfig.p2pEnabled) {
-        userLog(`Not setting up test accounts as we are connecting to a network`);
+        userLog(`Not setting up test accounts when p2p is enabled`);
       } else {
         userLog(`Setting up test accounts`);
         return await getInitialTestAccountsData();
