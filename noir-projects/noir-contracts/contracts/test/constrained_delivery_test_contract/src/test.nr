@@ -200,3 +200,69 @@ unconstrained fn distinct_pairs_have_independent_indexes() {
     assert_eq(index_b, 0);
     assert(secret_a != secret_b, "different recipients should yield distinct siloed secrets");
 }
+
+// After high-level constrained note delivery lands a tagged log and the chain nullifier in a block, the per-secret
+// index advances in the PXE. The next resolution takes the `index > 0` branch, which proves the prior (now settled)
+// nullifier exists via `compute_nullifier_existence_request`, and returns index 1.
+#[test]
+unconstrained fn advances_index_above_zero_when_prior_message_was_emitted() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = ConstrainedDeliveryTest::at(test_address);
+
+    // tx1: bootstraps the handshake (index 0), emits the chain nullifier and the constrained log.
+    env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.emit(registry_address, sender, recipient),
+    );
+
+    // tx2: the emitted log advanced the per-secret index, so resolution returns index 1 and proves the now-settled
+    // predecessor nullifier.
+    let (_secret, index) = env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.calculate_and_return(registry_address, sender, recipient),
+    );
+
+    assert_eq(index, 1);
+}
+
+#[test]
+unconstrained fn maybe_note_delivery_advances_index_above_zero() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = ConstrainedDeliveryTest::at(test_address);
+
+    env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.emit_maybe_note(registry_address, sender, recipient),
+    );
+
+    let (_secret, index) = env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.calculate_and_return(registry_address, sender, recipient),
+    );
+
+    assert_eq(index, 1);
+}
+
+#[test]
+unconstrained fn event_delivery_advances_index_above_zero() {
+    let (env, registry_address, test_address, sender, recipient) = setup();
+    let test_contract = ConstrainedDeliveryTest::at(test_address);
+
+    env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.emit_event(registry_address, sender, recipient),
+    );
+
+    let (_secret, index) = env.call_private_opts(
+        sender,
+        helper_options(registry_address),
+        test_contract.calculate_and_return(registry_address, sender, recipient),
+    );
+
+    assert_eq(index, 1);
+}
