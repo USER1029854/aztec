@@ -247,6 +247,7 @@ describe('HA Full Setup', () => {
         maxStuckDutiesAgeMs: databaseConfig.maxStuckDutiesAgeMs,
         haSigningEnabled: true,
         disableValidator: false,
+        buildCheckpointIfEmpty: true,
         // Enable P2P for transaction and block gossip
         p2pEnabled: true,
         p2pPort: (config.p2pPort ?? 40400) + i + 1,
@@ -288,6 +289,29 @@ describe('HA Full Setup', () => {
       60,
       1,
     );
+
+    logger.info('Waiting for HA peer nodes to observe an initial checkpoint before deploying the test account');
+    await retryUntil(
+      async () => {
+        const checkpointedStates = await Promise.all(
+          haNodeServices.map(async (service, nodeIndex) => ({
+            nodeIndex,
+            checkpointedBlockNumber: await service.getBlockNumber('checkpointed'),
+          })),
+        );
+
+        logger.debug('HA checkpoint readiness', { checkpointedStates });
+        return checkpointedStates.every(({ checkpointedBlockNumber }) => checkpointedBlockNumber > BlockNumber.ZERO)
+          ? true
+          : undefined;
+      },
+      'HA checkpoint readiness',
+      120,
+      1,
+    );
+    for (const service of haNodeServices) {
+      service.getSequencer()?.updateConfig({ buildCheckpointIfEmpty: false });
+    }
 
     // Now deploy the account - blocks can be built by the HA nodes
     logger.info('Deploying test account now that validators are running');

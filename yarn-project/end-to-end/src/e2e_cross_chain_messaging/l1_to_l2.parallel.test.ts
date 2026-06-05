@@ -282,6 +282,10 @@ describe('e2e_cross_chain_messaging l1_to_l2', () => {
       'wait for prune',
       180,
     );
+    // The drift condition has been established. Re-enable explicit proving so the catch-up blocks
+    // below are not pruned a second time before the message checkpoint becomes ready.
+    markProvenEnabled = true;
+    await markAsProven();
 
     // Check that there is no witness yet
     expect(await aztecNode.getL1ToL2MessageMembershipWitness('latest', msgHash)).toBeUndefined();
