@@ -221,7 +221,6 @@ describe('ProposerTimetable', () => {
       });
     });
   });
-
 });
 
 describe('ProposerTimetable.getMaxBlocksPerCheckpoint', () => {

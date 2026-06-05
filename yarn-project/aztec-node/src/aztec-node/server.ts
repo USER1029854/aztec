@@ -119,6 +119,7 @@ import {
   appendL1ToL2MessagesToTree,
 } from '@aztec/stdlib/messaging';
 import type { Offense } from '@aztec/stdlib/slashing';
+import { DEFAULT_MIN_BLOCK_DURATION } from '@aztec/stdlib/timetable';
 import type { NullifierLeafPreimage, PublicDataTreeLeafPreimage } from '@aztec/stdlib/trees';
 import { MerkleTreeId, NullifierMembershipWitness, PublicDataWitness } from '@aztec/stdlib/trees';
 import {
@@ -590,9 +591,13 @@ export class AztecNodeService implements AztecNode, AztecNodeAdmin, AztecNodeDeb
     // Track started resources so we can clean up on partial failure during node creation.
     const started: { stop?(): Promise<void> | void }[] = [];
     try {
-      // Default the orphan-prune grace window from the block build duration when unset, so the archiver
-      // waits roughly one build slot for a proposed checkpoint to arrive before pruning a block-only tip.
-      config.orphanProposedBlockPruneGraceSeconds ??= Math.ceil(config.blockDurationMs / 1000);
+      // Default the consensus materialization grace from the block build duration when unset, so the archiver
+      // gives received checkpoint proposals roughly two build slots to validate and enter proposed state.
+      config.checkpointProposalSyncGraceSeconds ??=
+        config.blockDurationMs !== undefined
+          ? 2 * Math.ceil(config.blockDurationMs / 1000)
+          : 2 * DEFAULT_MIN_BLOCK_DURATION;
+      config.skipOrphanProposedBlockPruning ||= !!config.useAutomineSequencer;
 
       // Create world-state first so we can retrieve the initial header before constructing the archiver.
       const nativeWs = await createWorldState(config, options.genesis);

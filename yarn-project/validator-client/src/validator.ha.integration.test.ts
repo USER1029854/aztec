@@ -221,11 +221,10 @@ describe('ValidatorClient HA Integration', () => {
     const metrics = new ValidatorMetrics(getTelemetryClient());
     const consensusTimetable = new ConsensusTimetable({
       l1Constants: epochCache.getL1Constants(),
-      blockDuration: undefined,
+      blockDuration: 3,
     });
     const blockProposalValidator = new BlockProposalValidator(epochCache, consensusTimetable, {
       txsPermitted: true,
-      blockDurationMs: 3000,
       maxTxsPerBlock: undefined,
       signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
       clockDisparityMs: 500,

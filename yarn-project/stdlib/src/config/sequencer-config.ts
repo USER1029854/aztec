@@ -58,7 +58,7 @@ export const sharedSequencerConfigMappings: ConfigMappingsType<
     description:
       'Consensus grace in seconds for a received checkpoint proposal to materialize into local proposed state. ' +
       'Defaults to twice the block duration.',
-    defaultValue: getDefaultCheckpointProposalSyncGrace(undefined),
+    defaultValue: getDefaultCheckpointProposalSyncGrace(DEFAULT_BLOCK_DURATION_MS / 1000),
     ...optionalNumberConfigHelper(),
   },
   maxTxsPerBlock: {

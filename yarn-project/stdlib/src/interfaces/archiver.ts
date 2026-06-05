@@ -63,12 +63,11 @@ export type ArchiverSpecificConfig = {
   /** Skip promoting proposed checkpoints during L1 sync (for testing purposes only) */
   skipPromoteProposedCheckpointDuringL1Sync?: boolean;
 
-  /**
-   * Grace period in seconds, measured from the end of a proposed block's build slot, after which a
-   * proposed block whose enclosing checkpoint was never proposed is pruned as an orphan. Defaults
-   * from `blockDurationMs / 1000` at the node wiring layer.
-   */
-  orphanProposedBlockPruneGraceSeconds?: number;
+  /** Local tolerance in seconds before pruning an orphan block when no checkpoint proposal was received. */
+  orphanPruneNoProposalTolerance?: number;
+
+  /** Skip pruning orphan proposed blocks that have no matching proposed checkpoint. */
+  skipOrphanProposedBlockPruning?: boolean;
 };
 
 export const ArchiverSpecificConfigSchema = z.object({

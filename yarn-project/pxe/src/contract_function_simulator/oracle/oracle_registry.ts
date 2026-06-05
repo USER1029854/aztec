@@ -81,7 +81,7 @@ export {
   type TypeMapping,
 } from './oracle_type_mappings.js';
 
-export const ORACLE_REGISTRY = {
+export const ORACLE_REGISTRY: Record<string, OracleRegistryEntry> = {
   aztec_utl_assertCompatibleOracleVersion: makeEntry({
     params: [
       { name: 'major', type: U32 },
@@ -457,7 +457,7 @@ export const ORACLE_REGISTRY = {
   }),
 
   aztec_prv_getSenderForTags: makeEntry({ returnType: OPTION(AZTEC_ADDRESS) }),
-} satisfies Record<string, OracleRegistryEntry>;
+};
 
 /**
  * Deserializes oracle inputs, calls the handler with typed params, and serializes the result.

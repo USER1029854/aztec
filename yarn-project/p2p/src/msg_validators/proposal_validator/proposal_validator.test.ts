@@ -68,7 +68,6 @@ describe('ProposalValidator', () => {
       makeTimetable(),
       {
         txsPermitted: true,
-        blockDurationMs: 3000,
         maxTxsPerBlock: undefined,
         signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
         clockDisparityMs: TEST_CLOCK_DISPARITY_MS,
@@ -370,7 +369,6 @@ describe('ProposalValidator', () => {
       const result = await validator.validate(proposal);
       expect(result).toEqual({ result: 'reject', severity: PeerErrorSeverity.HighToleranceError });
     });
-
   });
 
   describe('clock-disparity widening of the proposal receive window', () => {
@@ -430,7 +428,6 @@ describe('ProposalValidator', () => {
           makeTimetable(),
           {
             txsPermitted: false,
-            blockDurationMs: 3000,
             maxTxsPerBlock: undefined,
             signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
             clockDisparityMs: TEST_CLOCK_DISPARITY_MS,
@@ -449,7 +446,6 @@ describe('ProposalValidator', () => {
           makeTimetable(),
           {
             txsPermitted: false,
-            blockDurationMs: 3000,
             maxTxsPerBlock: undefined,
             signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
             clockDisparityMs: TEST_CLOCK_DISPARITY_MS,
@@ -500,7 +496,6 @@ describe('ProposalValidator', () => {
           makeTimetable(),
           {
             txsPermitted: true,
-            blockDurationMs: 3000,
             maxTxsPerBlock: 2,
             signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
             clockDisparityMs: TEST_CLOCK_DISPARITY_MS,
@@ -519,7 +514,6 @@ describe('ProposalValidator', () => {
           makeTimetable(),
           {
             txsPermitted: true,
-            blockDurationMs: 3000,
             maxTxsPerBlock: 2,
             signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
             clockDisparityMs: TEST_CLOCK_DISPARITY_MS,
@@ -549,7 +543,6 @@ describe('ProposalValidator', () => {
         makeTimetable(),
         {
           txsPermitted: true,
-          blockDurationMs: 3000,
           maxBlocksPerCheckpoint: 5,
           signatureContext: TEST_COORDINATION_SIGNATURE_CONTEXT,
           clockDisparityMs: TEST_CLOCK_DISPARITY_MS,

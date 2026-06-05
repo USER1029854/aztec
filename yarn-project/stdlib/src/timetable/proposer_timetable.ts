@@ -132,11 +132,7 @@ export class ProposerTimetable extends ConsensusTimetable {
    * prologue finishes rather than being eaten by it.
    */
   public getBlockBuildDeadline(slot: SlotNumber, blockIndex: number): number {
-    return (
-      this.getBuildFrameStart(slot) +
-      this.checkpointProposalInitTime +
-      (blockIndex + 1) * this.blockDuration
-    );
+    return this.getBuildFrameStart(slot) + this.checkpointProposalInitTime + (blockIndex + 1) * this.blockDuration;
   }
 
   /** Latest time to keep waiting for txs for sub-slot `k`: `block_build_deadline(k) - min_block_duration`. */

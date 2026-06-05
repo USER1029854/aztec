@@ -33,11 +33,7 @@ export class ConsensusTimetable {
   /** Consensus grace for received checkpoint proposals to materialize into local proposed state. */
   public readonly checkpointProposalSyncGrace: number;
 
-  constructor(opts: {
-    l1Constants: SlotTimingConstants;
-    blockDuration: number;
-    checkpointProposalSyncGrace?: number;
-  }) {
+  constructor(opts: { l1Constants: SlotTimingConstants; blockDuration: number; checkpointProposalSyncGrace?: number }) {
     const { l1Constants, blockDuration } = opts;
     const checkpointProposalSyncGrace =
       opts.checkpointProposalSyncGrace ?? getDefaultCheckpointProposalSyncGrace(blockDuration);

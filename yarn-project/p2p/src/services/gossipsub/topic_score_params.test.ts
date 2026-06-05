@@ -1,5 +1,5 @@
-import { TopicType, createTopicString } from '@aztec/stdlib/p2p';
 import { DEFAULT_BLOCK_DURATION_MS } from '@aztec/stdlib/config';
+import { TopicType, createTopicString } from '@aztec/stdlib/p2p';
 import {
   DEFAULT_CHECKPOINT_PROPOSAL_INIT_TIME,
   DEFAULT_CHECKPOINT_PROPOSAL_PREPARE_TIME,
