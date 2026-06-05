@@ -380,18 +380,40 @@ console.log("✓ WETH transferred to bridge for swap\n");
 // docs:end:public_swap
 
 // docs:start:wait_for_proof
-console.log("Waiting for block to be proven...\n");
+const isLocalNetwork =
+  nodeUrl.includes("localhost") ||
+  nodeUrl.includes("127.0.0.1") ||
+  nodeUrl.includes("local-network");
 
-let provenBlockNumber = await node.getBlockNumber("proven");
-while (provenBlockNumber < swapReceipt.blockNumber!) {
+if (isLocalNetwork) {
   console.log(
-    `   Waiting... (proven: ${provenBlockNumber}, needed: ${swapReceipt.blockNumber})`,
+    "Local network detected; waiting for block to be checkpointed...\n",
   );
-  await new Promise((resolve) => setTimeout(resolve, 10000));
-  provenBlockNumber = await node.getBlockNumber("proven");
-}
 
-console.log("Block proven!\n");
+  let checkpointedBlockNumber = await node.getBlockNumber("checkpointed");
+  while (checkpointedBlockNumber < swapReceipt.blockNumber!) {
+    console.log(
+      `   Waiting... (checkpointed: ${checkpointedBlockNumber}, needed: ${swapReceipt.blockNumber})`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10000));
+    checkpointedBlockNumber = await node.getBlockNumber("checkpointed");
+  }
+
+  console.log("Block checkpointed!\n");
+} else {
+  console.log("Waiting for block to be proven...\n");
+
+  let provenBlockNumber = await node.getBlockNumber("proven");
+  while (provenBlockNumber < swapReceipt.blockNumber!) {
+    console.log(
+      `   Waiting... (proven: ${provenBlockNumber}, needed: ${swapReceipt.blockNumber})`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10000));
+    provenBlockNumber = await node.getBlockNumber("proven");
+  }
+
+  console.log("Block proven!\n");
+}
 // docs:end:wait_for_proof
 
 // docs:start:consume_l1_messages_setup
@@ -445,7 +467,10 @@ const exitMsgLeaf = computeL2ToL1MessageHash({
 
 // docs:start:consume_l1_messages_witnesses
 // The node picks the smallest partial-proof root that covers each tx's checkpoint.
-const exitWitness = await node.getL2ToL1MembershipWitness(swapReceipt.txHash, exitMsgLeaf);
+const exitWitness = await node.getL2ToL1MembershipWitness(
+  swapReceipt.txHash,
+  exitMsgLeaf,
+);
 const exitSiblingPath = exitWitness!.siblingPath
   .toBufferArray()
   .map((buf: Buffer) => `0x${buf.toString("hex")}` as `0x${string}`);
@@ -495,7 +520,10 @@ const swapMsgLeaf = computeL2ToL1MessageHash({
   chainId: new Fr(foundry.id),
 });
 
-const swapWitness = await node.getL2ToL1MembershipWitness(swapReceipt.txHash, swapMsgLeaf);
+const swapWitness = await node.getL2ToL1MembershipWitness(
+  swapReceipt.txHash,
+  swapMsgLeaf,
+);
 const swapSiblingPath = swapWitness!.siblingPath
   .toBufferArray()
   .map((buf: Buffer) => `0x${buf.toString("hex")}` as `0x${string}`);

@@ -6,9 +6,11 @@ import { L1TokenManager, L1TokenPortalManager } from '@aztec/aztec.js/ethereum';
 import { Fr } from '@aztec/aztec.js/fields';
 import { createLogger } from '@aztec/aztec.js/log';
 import { createAztecNodeClient, waitForNode } from '@aztec/aztec.js/node';
+import { CheatCodes } from '@aztec/aztec/testing';
 import { createExtendedL1Client } from '@aztec/ethereum/client';
 import { deployL1Contract } from '@aztec/ethereum/deploy-l1-contract';
 import { retryUntil } from '@aztec/foundation/retry';
+import { DateProvider } from '@aztec/foundation/timer';
 import {
   FeeAssetHandlerAbi,
   FeeAssetHandlerBytecode,
@@ -40,7 +42,8 @@ const setupLocalNetwork = async () => {
   const node = createAztecNodeClient(AZTEC_NODE_URL);
   await waitForNode(node);
   const wallet = await TestWallet.create(node);
-  return { node, wallet };
+  const cheatCodes = await CheatCodes.create(ETHEREUM_HOSTS.split(','), node, new DateProvider());
+  return { cheatCodes, node, wallet };
 };
 
 async function deployTestERC20(): Promise<EthAddress> {
@@ -84,7 +87,7 @@ async function addMinter(l1TokenContract: EthAddress, l1TokenHandler: EthAddress
 describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
   it('Deploys tokens & bridges to L1 & L2, mints & publicly bridges tokens', async () => {
     const logger = createLogger('aztec:token-bridge-tutorial');
-    const { wallet, node } = await setupLocalNetwork();
+    const { cheatCodes, wallet, node } = await setupLocalNetwork();
     const [ownerAztecAddress] = await registerInitialLocalNetworkAccountsInWallet(wallet);
     const l1ContractAddresses = (await node.getNodeInfo()).l1ContractAddresses;
     logger.info('L1 Contract Addresses:');
@@ -203,6 +206,15 @@ describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
     const { receipt: l2TxReceipt } = await l2BridgeContract.methods
       .exit_to_l1_public(EthAddress.fromString(ownerEthAddress), withdrawAmount, EthAddress.ZERO, authwitNonce)
       .send({ from: ownerAztecAddress });
+    await retryUntil(
+      async () => {
+        await cheatCodes.rollup.markAsProven();
+        return (await node.getBlockNumber('proven')) >= l2TxReceipt.blockNumber!;
+      },
+      'mark L2 exit checkpoint proven',
+      120,
+      1,
+    );
     await waitForProven(node, l2TxReceipt, { provenTimeout: 500 });
 
     const { result: newL2Balance } = await l2TokenContract.methods
