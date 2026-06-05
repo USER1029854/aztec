@@ -379,6 +379,10 @@ describe('sequencer', () => {
     const config: SequencerConfig & Pick<ChainConfig, 'l1ChainId' | 'rollupAddress'> = {
       maxTxsPerBlock: 4,
       l1ChainId: signatureContext.chainId,
+      // With aztecSlotDuration=8 and ethereumSlotDuration=4 (fast profile), a 2s block duration derives
+      // exactly one valid block sub-slot. The production default (3s) would derive zero blocks for this
+      // slot duration and make ProposerTimetable throw on construction.
+      blockDurationMs: 2000,
       rollupAddress: signatureContext.rollupAddress,
     };
     sequencer = new TestSequencer(

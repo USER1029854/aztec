@@ -54,7 +54,14 @@ describe('Topic Score Params', () => {
     slotDurationMs: 72000, // 72 seconds
     heartbeatIntervalMs: 700, // 700ms gossipsub heartbeat
     targetCommitteeSize: 48,
-    timetable: makeTimetable({ slotDurationMs: 72000, ethereumSlotDuration: 12, checkpointProposalPrepareTime: 1 }),
+    // 30s block duration in a 72s slot derives exactly one block per checkpoint, so these tests exercise
+    // single-block-mode scoring without relying on the removed "no blockDurationMs = single block" default.
+    timetable: makeTimetable({
+      slotDurationMs: 72000,
+      ethereumSlotDuration: 12,
+      blockDurationMs: 30000,
+      checkpointProposalPrepareTime: 1,
+    }),
   };
 
   describe('max blocks per checkpoint from the proposer timetable', () => {
@@ -241,7 +248,7 @@ describe('Topic Score Params', () => {
     it('computes shared values once', () => {
       const factory = new TopicScoreParamsFactory(standardParams);
 
-      expect(factory.blocksPerSlot).toBe(1); // undefined blockDuration = single block
+      expect(factory.blocksPerSlot).toBe(1); // 30s block duration in a 72s slot = single block
       expect(factory.heartbeatsPerSlot).toBeCloseTo(72000 / 700);
       expect(factory.invalidDecay).toBeGreaterThan(0);
       expect(factory.invalidDecay).toBeLessThan(1);

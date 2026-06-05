@@ -548,6 +548,9 @@ describe('CheckpointProposalJob Timing Tests', () => {
           l1Constants,
           p2pPropagationTime: P2P_PROPAGATION_TIME,
           checkpointProposalPrepareTime: CHECKPOINT_ASSEMBLE_TIME,
+          // 30s block duration in the 72s slot derives exactly one block, so the single built block is also
+          // the last block (isLastBlock=true), which is what this first-and-last-block path test asserts.
+          blockDurationMs: 30000,
         }),
       );
 
