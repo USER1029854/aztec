@@ -7,7 +7,12 @@ use crate::{
     },
     utils::remove_constraints::remove_constraints_if,
 };
-use crate::protocol::{address::AztecAddress, constants::DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG, hash::compute_log_tag};
+use crate::protocol::{
+    address::AztecAddress,
+    constants::DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG,
+    hash::compute_log_tag,
+    traits::{Deserialize, Packable, Serialize, ToField},
+};
 
 /// Specifies how to deliver a message to a recipient.
 ///
@@ -24,14 +29,110 @@ use crate::protocol::{address::AztecAddress, constants::DOM_SEP__UNCONSTRAINED_M
 /// use [`MessageDelivery::onchain_constrained`].
 pub struct MessageDelivery {
     variant: u8,
+    tag_secret_derivation: TagSecretDerivation,
     sender_override: Option<AztecAddress>,
 }
 
 global OFFCHAIN: u8 = 1;
 /// Delivery variant identifier for on-chain message delivery without constrained encryption/tagging.
-pub global ONCHAIN_UNCONSTRAINED: u8 = 2;
+global ONCHAIN_UNCONSTRAINED: u8 = 2;
 /// Delivery variant identifier for on-chain message delivery with constrained encryption/tagging.
-pub global ONCHAIN_CONSTRAINED: u8 = 3;
+global ONCHAIN_CONSTRAINED: u8 = 3;
+
+global TAG_SECRET_DERIVATION_NONE: u8 = 0;
+global TAG_SECRET_DERIVATION_ADDRESS_PAIR: u8 = 1;
+global TAG_SECRET_DERIVATION_NON_INTERACTIVE_HANDSHAKE: u8 = 2;
+
+/// The mode of an on-chain message delivery: unconstrained or constrained tagging.
+///
+/// This is the typed discriminant consumed by the handshake registry and the per-mode tagging index. It crosses the
+/// registry ABI serialized as `(u8)` (mirroring how [`AztecAddress`] crosses as `(Field)`). Off-chain delivery has no
+/// mode, so only the two on-chain variants are representable.
+#[derive(Deserialize, Packable, Serialize)]
+pub struct OnchainDeliveryMode {
+    inner: u8,
+}
+
+impl OnchainDeliveryMode {
+    // The constructors are private: consumers derive modes through the delivery API instead, e.g.
+    // `MessageDelivery::onchain_unconstrained().mode()`. Named to mirror the [`MessageDelivery`] constructors;
+    // `unconstrained` alone is a reserved Noir keyword.
+    /// On-chain delivery without constrained encryption/tagging.
+    fn onchain_unconstrained() -> Self {
+        Self { inner: ONCHAIN_UNCONSTRAINED }
+    }
+
+    /// On-chain delivery with constrained encryption/tagging.
+    fn onchain_constrained() -> Self {
+        Self { inner: ONCHAIN_CONSTRAINED }
+    }
+
+    /// Whether `self` is one of the valid on-chain delivery modes.
+    ///
+    /// Callers that receive a mode across the ABI (e.g. the handshake registry) use this to reject an arbitrary `u8`
+    /// deserialized into an [`OnchainDeliveryMode`].
+    pub fn is_valid(self) -> bool {
+        (self == Self::onchain_unconstrained()) | (self == Self::onchain_constrained())
+    }
+
+    /// Whether `self` is the constrained on-chain delivery mode.
+    pub fn is_constrained(self) -> bool {
+        self == Self::onchain_constrained()
+    }
+
+    /// Returns the raw mode discriminant for the oracle ABI, where modes cross as `u8`.
+    pub(crate) fn to_u8(self) -> u8 {
+        self.inner
+    }
+}
+
+impl Eq for OnchainDeliveryMode {
+    fn eq(self, other: Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl ToField for OnchainDeliveryMode {
+    fn to_field(self) -> Field {
+        self.inner as Field
+    }
+}
+
+struct TagSecretDerivation {
+    inner: u8,
+}
+
+impl TagSecretDerivation {
+    fn none() -> Self {
+        Self { inner: TAG_SECRET_DERIVATION_NONE }
+    }
+
+    fn address_pair() -> Self {
+        Self { inner: TAG_SECRET_DERIVATION_ADDRESS_PAIR }
+    }
+
+    fn non_interactive_handshake() -> Self {
+        Self { inner: TAG_SECRET_DERIVATION_NON_INTERACTIVE_HANDSHAKE }
+    }
+
+    fn is_none(self) -> bool {
+        self == Self::none()
+    }
+
+    fn is_address_pair(self) -> bool {
+        self == Self::address_pair()
+    }
+
+    fn is_non_interactive_handshake(self) -> bool {
+        self == Self::non_interactive_handshake()
+    }
+}
+
+impl Eq for TagSecretDerivation {
+    fn eq(self, other: Self) -> bool {
+        self.inner == other.inner
+    }
+}
 
 impl MessageDelivery {
     /// Delivers the message fully off-chain, with no guarantees whatsoever.
@@ -133,7 +234,11 @@ impl MessageDelivery {
     /// Identifying that a log corresponds to a message between a given sender and recipient requires, among other
     /// things, knowledge of both of their addresses **and** either the sender's or recipient's private address key.
     pub fn onchain_unconstrained() -> OnchainDelivery {
-        OnchainDelivery { variant: ONCHAIN_UNCONSTRAINED, sender_override: Option::none() }
+        OnchainDelivery {
+            variant: ONCHAIN_UNCONSTRAINED,
+            tag_secret_derivation: TagSecretDerivation::address_pair(),
+            sender_override: Option::none(),
+        }
     }
 
     /// Delivers the message on-chain, guaranteeing the recipient will receive the correct content.
@@ -141,6 +246,8 @@ impl MessageDelivery {
     /// >**WARNING**: this delivery mode is [currently NOT fully
     /// constrained](https://github.com/AztecProtocol/aztec-packages/issues/14565). The log's tag is unconstrained,
     /// meaning a malicious sender could manipulate it to prevent the recipient from finding the message.
+    ///
+    /// The sending account can be configured via [`OnchainDelivery::with_sender`].
     ///
     /// ## Use Cases
     ///
@@ -176,7 +283,7 @@ impl MessageDelivery {
     ///
     /// ## Privacy
     ///
-    /// No information is revelead on-chain about sender, recipient, or the message contents. The message itself
+    /// No information is revealed on-chain about sender, recipient, or the message contents. The message itself
     /// reveals no information about the sender or recipient, and requires knowledge of the recipient's private address
     /// keys in order to obtain the plaintext.
     ///
@@ -186,7 +293,20 @@ impl MessageDelivery {
     /// Identifying that a log corresponds to a message between a given sender and recipient requires, among other
     /// things, knowledge of both of their addresses **and** either the sender's or recipient's private address key.
     pub fn onchain_constrained() -> OnchainDelivery {
-        OnchainDelivery { variant: ONCHAIN_CONSTRAINED, sender_override: Option::none() }
+        OnchainDelivery {
+            variant: ONCHAIN_CONSTRAINED,
+            tag_secret_derivation: TagSecretDerivation::non_interactive_handshake(),
+            sender_override: Option::none(),
+        }
+    }
+
+    /// The on-chain delivery mode, or `None` for an offchain delivery (which has no mode).
+    fn onchain_mode(self) -> Option<OnchainDeliveryMode> {
+        if self.variant == OFFCHAIN {
+            Option::none()
+        } else {
+            Option::some(OnchainDeliveryMode { inner: self.variant })
+        }
     }
 }
 
@@ -197,13 +317,17 @@ impl MessageDelivery {
 /// message in scenarios where the plaintext will be encrypted with unconstrained encryption.
 ///
 /// `maybe_note_hash_counter` is only relevant for on-chain delivery modes (i.e. via protocol logs): if a newly created
-/// note hash's side effect counter is passed, then the log will be squashed alongside the note should its nullifier be
-/// emitted in the current transaction. This is typically only used for note messages: since the note will not actually
-/// be created, there is no point in delivering the message.
+/// note hash's side effect counter is passed and constrained tagging is not in use, then the log will be squashed
+/// alongside the note should its nullifier be emitted in the current transaction. Constrained-tagged logs are not tied
+/// to note squashing, because recipient discovery scans those tags sequentially and a removed log would break the
+/// per-secret index chain.
 ///
 /// `delivery_mode` must be a value that implements [`MessageDeliveryBuilder`], such as [`OffchainDelivery`] or
 /// [`OnchainDelivery`] (constructed via [`MessageDelivery::offchain`], [`MessageDelivery::onchain_unconstrained`], or
 /// [`MessageDelivery::onchain_constrained`]).
+///
+/// The built configuration's `variant` and tag-secret derivation must both be compile-time constants so the compiler
+/// can dead-code-eliminate the unused encryption and tag-derivation paths.
 ///
 /// ## Privacy
 ///
@@ -226,25 +350,42 @@ where
     // dead-code elimination.
     assert_constant(delivery.variant);
 
-    // The following maps out the 3 dimensions across which we configure message delivery.
-    let constrained_encryption = delivery.variant == ONCHAIN_CONSTRAINED;
-    let deliver_as_offchain_message = delivery.variant == OFFCHAIN;
-    // TODO(#14565): Add constrained tagging
-    let _constrained_tagging = delivery.variant == ONCHAIN_CONSTRAINED;
+    let mode = delivery.onchain_mode();
+    let deliver_as_offchain_message = mode.is_none();
+    let is_constrained = mode.map(|m| m.is_constrained()).unwrap_or(false);
+
+    let tag_secret_derivation = delivery.tag_secret_derivation;
+    assert_constant(tag_secret_derivation.inner);
+
+    if deliver_as_offchain_message {
+        std::static_assert(tag_secret_derivation.is_none(), "offchain delivery does not use tag secret derivation");
+    } else if is_constrained {
+        // Constrained tagging derives the tag from a handshake-registry secret and emits a chain nullifier.
+        std::static_assert(
+            tag_secret_derivation.is_non_interactive_handshake(),
+            "constrained delivery requires non-interactive handshake tag derivation",
+        );
+    } else {
+        // Unconstrained handshake-origin delivery is not yet implemented; see F-698.
+        std::static_assert(
+            tag_secret_derivation.is_address_pair(),
+            "unconstrained handshake delivery not yet implemented (F-698)",
+        );
+    }
 
     let contract_address = context.this_address();
 
     let ciphertext = remove_constraints_if(
-        !constrained_encryption,
+        !is_constrained,
         || AES128::encrypt(encode_into_message_plaintext(), recipient, contract_address),
     );
 
     if deliver_as_offchain_message {
         deliver_offchain_message(ciphertext, recipient);
     } else {
-        // TODO(#14565): constrained tagging is not yet implemented. Both modes currently use the unconstrained
-        // domain separator because the discovery tag always comes from an oracle. Once constrained tagging lands,
-        // this should branch on `constrained_tagging` to select the appropriate separator.
+        // TODO(#14565): constrained tagging is not yet wired up. The tag-secret derivation is validated, but the tag is
+        // mocked with the wallet-driven unconstrained derivation so the builder API can land before the constrained
+        // helpers.
         let discovery_tag = compute_discovery_tag(recipient, delivery.sender_override);
         let log_tag = compute_log_tag(discovery_tag, DOM_SEP__UNCONSTRAINED_MSG_LOG_TAG);
 
@@ -254,8 +395,12 @@ where
         // we're emitting a note or non-note message.
         assert_constant(maybe_note_hash_counter.is_some());
 
+        // Constrained-tagged logs must not be squashed alongside the note: the recipient discovers them by scanning
+        // the per-secret tag sequence, so removing a log would break the index chain.
+        let squashable_note_log = maybe_note_hash_counter.is_some() & !is_constrained;
+
         let log = BoundedVec::from_array(ciphertext);
-        if maybe_note_hash_counter.is_some() {
+        if squashable_note_log {
             // We associate the log with the note's side effect counter, so that if the note ends up being squashed in
             // the current transaction, the log will be removed as well.
             context.emit_raw_note_log_unsafe(log_tag, log, maybe_note_hash_counter.unwrap());
@@ -277,7 +422,11 @@ pub struct OffchainDelivery {}
 
 impl MessageDeliveryBuilder for OffchainDelivery {
     fn build_message_delivery(self) -> MessageDelivery {
-        MessageDelivery { variant: OFFCHAIN, sender_override: Option::none() }
+        MessageDelivery {
+            variant: OFFCHAIN,
+            tag_secret_derivation: TagSecretDerivation::none(),
+            sender_override: Option::none(),
+        }
     }
 }
 
@@ -285,9 +434,10 @@ impl MessageDeliveryBuilder for OffchainDelivery {
 /// [`MessageDelivery::onchain_constrained`].
 ///
 /// Delivery can be further configured via [`with_sender`](OnchainDelivery::with_sender), which overrides the default
-/// sender address used during discovery tag derivation.
+/// sender address.
 pub struct OnchainDelivery {
     variant: u8,
+    tag_secret_derivation: TagSecretDerivation,
     sender_override: Option<AztecAddress>,
 }
 
@@ -310,16 +460,33 @@ impl OnchainDelivery {
         self.sender_override = Option::some(sender);
         *self
     }
+
+    /// Returns the [`OnchainDeliveryMode`] for this on-chain delivery.
+    ///
+    /// Lets out-of-crate consumers (e.g. the handshake registry) obtain the mode through the typed delivery API
+    /// rather than depending on a bare discriminant.
+    pub fn mode(self) -> OnchainDeliveryMode {
+        OnchainDeliveryMode { inner: self.variant }
+    }
 }
 
 impl MessageDeliveryBuilder for OnchainDelivery {
     fn build_message_delivery(self) -> MessageDelivery {
-        MessageDelivery { variant: self.variant, sender_override: self.sender_override }
+        MessageDelivery {
+            variant: self.variant,
+            tag_secret_derivation: self.tag_secret_derivation,
+            sender_override: self.sender_override,
+        }
     }
 }
 
 mod test {
-    use super::{MessageDelivery, MessageDeliveryBuilder, OFFCHAIN, ONCHAIN_CONSTRAINED, ONCHAIN_UNCONSTRAINED};
+    use crate::protocol::address::AztecAddress;
+    use crate::protocol::traits::FromField;
+    use super::{
+        MessageDelivery, MessageDeliveryBuilder, OFFCHAIN, ONCHAIN_CONSTRAINED, ONCHAIN_UNCONSTRAINED,
+        OnchainDeliveryMode, TagSecretDerivation,
+    };
 
     #[test]
     fn constructors_produce_distinct_variants() {
@@ -330,5 +497,52 @@ mod test {
         assert(offchain.variant == OFFCHAIN);
         assert(onchain_unc.variant == ONCHAIN_UNCONSTRAINED);
         assert(onchain_con.variant == ONCHAIN_CONSTRAINED);
+    }
+
+    #[test]
+    fn onchain_unconstrained_defaults_to_address_pair_derivation_and_unset_sender() {
+        let delivery = MessageDelivery::onchain_unconstrained().build_message_delivery();
+        assert(delivery.tag_secret_derivation == TagSecretDerivation::address_pair());
+        assert(delivery.sender_override.is_none());
+    }
+
+    #[test]
+    fn onchain_constrained_defaults_to_non_interactive_handshake_derivation() {
+        let delivery = MessageDelivery::onchain_constrained().build_message_delivery();
+        assert(delivery.tag_secret_derivation == TagSecretDerivation::non_interactive_handshake());
+        assert(delivery.sender_override.is_none());
+    }
+
+    #[test]
+    fn with_sender_populates_the_config() {
+        let sender = AztecAddress::from_field(7);
+
+        let delivery = MessageDelivery::onchain_constrained().with_sender(sender).build_message_delivery();
+
+        assert(delivery.variant == ONCHAIN_CONSTRAINED);
+        assert(delivery.tag_secret_derivation == TagSecretDerivation::non_interactive_handshake());
+        assert(delivery.sender_override.unwrap() == sender);
+    }
+
+    global GLOBAL_DERIVED_MODE: OnchainDeliveryMode = MessageDelivery::onchain_unconstrained().mode();
+
+    #[test]
+    fn mode_matches_the_variant() {
+        assert(MessageDelivery::onchain_unconstrained().mode() == OnchainDeliveryMode::onchain_unconstrained());
+        assert(MessageDelivery::onchain_constrained().mode() == OnchainDeliveryMode::onchain_constrained());
+        assert(OnchainDeliveryMode::onchain_unconstrained().is_valid());
+        assert(OnchainDeliveryMode::onchain_constrained().is_valid());
+        assert(GLOBAL_DERIVED_MODE == OnchainDeliveryMode::onchain_unconstrained());
+    }
+
+    #[test]
+    fn built_delivery_mode_matches_the_variant() {
+        assert(MessageDelivery::offchain().build_message_delivery().onchain_mode().is_none());
+        assert(
+            MessageDelivery::onchain_constrained().build_message_delivery().onchain_mode().unwrap().is_constrained(),
+        );
+        assert(
+            !MessageDelivery::onchain_unconstrained().build_message_delivery().onchain_mode().unwrap().is_constrained(),
+        );
     }
 }
