@@ -30,7 +30,10 @@ describe('FeeAssetPriceOracle E2E', () => {
   beforeAll(async () => {
     logger = getLogger();
 
-    const anvilResult = await startAnvil({ chainId: chain.id });
+    const anvilResult = await startAnvil({
+      chainId: chain.id,
+      l1BlockTime: PIPELINING_SETUP_OPTS.ethereumSlotDuration,
+    });
     anvil = anvilResult.anvil;
     const rpcUrl = anvilResult.rpcUrl;
 

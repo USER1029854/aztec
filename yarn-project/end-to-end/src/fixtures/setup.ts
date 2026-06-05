@@ -527,6 +527,7 @@ export async function setup(
     if (originalMinTxsPerBlock === undefined) {
       throw new Error('minTxsPerBlock is undefined in e2e test setup');
     }
+    const originalBuildCheckpointIfEmpty = config.buildCheckpointIfEmpty ?? false;
 
     // Whether we're deploying accounts (and therefore need reliable block inclusion past genesis)
     const shouldDeployAccounts = numberOfAccounts > 0 && !opts.skipAccountDeployment;
@@ -539,6 +540,11 @@ export async function setup(
     // Math.max(minTxsPerBlock ?? 1, 1) and still requires minValidTxs: 1.
     const accountsDeployMinTxs = 0;
     config.minTxsPerBlock = shouldDeployAccounts ? accountsDeployMinTxs : needsEmptyBlock ? 0 : originalMinTxsPerBlock;
+    const shouldTemporarilyBuildEmptyCheckpoints =
+      needsEmptyBlock && !opts.skipInitialSequencer && config.useAutomineSequencer !== true;
+    if (shouldTemporarilyBuildEmptyCheckpoints) {
+      config.buildCheckpointIfEmpty = true;
+    }
 
     config.p2pEnabled = opts.mockGossipSubNetwork || config.p2pEnabled;
     config.p2pIp = opts.p2pIp ?? config.p2pIp ?? '127.0.0.1';
@@ -656,8 +662,15 @@ export async function setup(
     // If skipAccountDeployment is true, we don't deploy or wait - tests will handle account deployment later
 
     // Now we restore the original minTxsPerBlock setting if we changed it.
-    if (sequencerClient && config.minTxsPerBlock !== originalMinTxsPerBlock) {
-      sequencerClient.getSequencer().updateConfig({ minTxsPerBlock: originalMinTxsPerBlock });
+    if (sequencerClient) {
+      const sequencer = sequencerClient.getSequencer();
+      if (config.minTxsPerBlock !== originalMinTxsPerBlock) {
+        sequencer.updateConfig({ minTxsPerBlock: originalMinTxsPerBlock });
+      }
+      if (shouldTemporarilyBuildEmptyCheckpoints) {
+        sequencer.updateConfig({ buildCheckpointIfEmpty: originalBuildCheckpointIfEmpty });
+        config.buildCheckpointIfEmpty = originalBuildCheckpointIfEmpty;
+      }
     }
 
     if (initialFundedAccounts.length < numberOfAccounts) {
