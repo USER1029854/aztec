@@ -13,6 +13,7 @@ import {
   computeL2ToL1MessageHash,
   computeSecretHash,
 } from "@aztec/stdlib/hash";
+import { createAztecNodeDebugClient } from "@aztec/stdlib/interfaces/client";
 import { decodeEventLog, encodeFunctionData, pad } from "@aztec/viem";
 import { EmbeddedWallet } from "@aztec/wallets/embedded";
 import { foundry } from "@aztec/viem/chains";
@@ -384,36 +385,23 @@ const isLocalNetwork =
   nodeUrl.includes("localhost") ||
   nodeUrl.includes("127.0.0.1") ||
   nodeUrl.includes("local-network");
+const nodeDebug = isLocalNetwork ? createAztecNodeDebugClient(nodeUrl) : undefined;
 
-if (isLocalNetwork) {
+console.log("Waiting for block to be proven...\n");
+
+let provenBlockNumber = await node.getBlockNumber("proven");
+while (provenBlockNumber < swapReceipt.blockNumber!) {
   console.log(
-    "Local network detected; waiting for block to be checkpointed...\n",
+    `   Waiting... (proven: ${provenBlockNumber}, needed: ${swapReceipt.blockNumber})`,
   );
-
-  let checkpointedBlockNumber = await node.getBlockNumber("checkpointed");
-  while (checkpointedBlockNumber < swapReceipt.blockNumber!) {
-    console.log(
-      `   Waiting... (checkpointed: ${checkpointedBlockNumber}, needed: ${swapReceipt.blockNumber})`,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 10000));
-    checkpointedBlockNumber = await node.getBlockNumber("checkpointed");
+  if (nodeDebug) {
+    await nodeDebug.mineBlock();
   }
-
-  console.log("Block checkpointed!\n");
-} else {
-  console.log("Waiting for block to be proven...\n");
-
-  let provenBlockNumber = await node.getBlockNumber("proven");
-  while (provenBlockNumber < swapReceipt.blockNumber!) {
-    console.log(
-      `   Waiting... (proven: ${provenBlockNumber}, needed: ${swapReceipt.blockNumber})`,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 10000));
-    provenBlockNumber = await node.getBlockNumber("proven");
-  }
-
-  console.log("Block proven!\n");
+  await new Promise((resolve) => setTimeout(resolve, 10000));
+  provenBlockNumber = await node.getBlockNumber("proven");
 }
+
+console.log("Block proven!\n");
 // docs:end:wait_for_proof
 
 // docs:start:consume_l1_messages_setup
