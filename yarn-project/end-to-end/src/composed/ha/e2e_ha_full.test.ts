@@ -5,9 +5,7 @@
  * and Web3Signer for remote signing. Verifies that blocks are produced,
  * attestations are signed, and no double-signing occurs.
  */
-import type { InitialAccountData } from '@aztec/accounts/testing';
 import { type AztecNodeConfig, AztecNodeService } from '@aztec/aztec-node';
-import { NO_FROM } from '@aztec/aztec.js/account';
 import { AztecAddress, EthAddress } from '@aztec/aztec.js/addresses';
 import { waitForProven } from '@aztec/aztec.js/contracts';
 import { ContractDeployer } from '@aztec/aztec.js/deployment';
@@ -72,9 +70,9 @@ describe('HA Full Setup', () => {
   let wallet: TestWallet;
   let ownerAddress: AztecAddress;
   let aztecNode: AztecNode;
+  let bootstrapNodeService: AztecNodeService;
   let config: AztecNodeConfig;
   let teardown: () => Promise<void>;
-  let initialFundedAccounts: InitialAccountData[];
   let dateProvider: TestDateProvider;
   let genesis: GenesisData | undefined;
 
@@ -145,17 +143,19 @@ describe('HA Full Setup', () => {
     );
 
     const initialValidators = createInitialValidatorsFromPrivateKeys(attesterPrivateKeys);
+    let setupAccounts: AztecAddress[];
 
     ({
       teardown,
       logger,
       wallet,
       aztecNode,
+      aztecNodeService: bootstrapNodeService,
       config,
-      initialFundedAccounts,
       dateProvider,
       deployL1ContractsValues,
       genesis,
+      accounts: setupAccounts,
     } = await setup(
       1,
       {
@@ -168,9 +168,8 @@ describe('HA Full Setup', () => {
         worldStateBlockCheckIntervalMS: 200,
         blockCheckIntervalMS: 200,
         startProverNode: true,
-        // Disable validation on this node
-        disableValidator: true,
-        skipAccountDeployment: true,
+        // Let the bootstrap sequencer deploy the setup account before handing block production to HA nodes.
+        disableValidator: false,
         // Enable P2P for transaction gossip
         p2pEnabled: true,
         // Enable slashing for testing governance + slashing vote coordination
@@ -181,11 +180,18 @@ describe('HA Full Setup', () => {
       { syncChainTip: 'proven' },
     ));
 
+    const [setupOwnerAddress] = setupAccounts;
+    if (!setupOwnerAddress) {
+      throw new Error('Setup did not deploy the HA test account');
+    }
+    ownerAddress = setupOwnerAddress;
+
     if (!dateProvider) {
       throw new Error('dateProvider must be provided by setup for HA tests');
     }
 
-    logger.info(`Bootstrap node setup complete (validation disabled)`);
+    await bootstrapNodeService.getSequencer()?.stop();
+    logger.info(`Bootstrap node setup complete; stopped its sequencer before starting HA validators`);
 
     // Get bootstrap node's P2P ENR for HA nodes to connect to
     const bootstrapNodeEnr = await aztecNode.getEncodedEnr();
@@ -247,7 +253,6 @@ describe('HA Full Setup', () => {
         maxStuckDutiesAgeMs: databaseConfig.maxStuckDutiesAgeMs,
         haSigningEnabled: true,
         disableValidator: false,
-        buildCheckpointIfEmpty: true,
         // Enable P2P for transaction and block gossip
         p2pEnabled: true,
         p2pPort: (config.p2pPort ?? 40400) + i + 1,
@@ -289,41 +294,6 @@ describe('HA Full Setup', () => {
       60,
       1,
     );
-
-    logger.info('Waiting for HA peer nodes to observe an initial checkpoint before deploying the test account');
-    await retryUntil(
-      async () => {
-        const checkpointedStates = await Promise.all(
-          haNodeServices.map(async (service, nodeIndex) => ({
-            nodeIndex,
-            checkpointedBlockNumber: await service.getBlockNumber('checkpointed'),
-          })),
-        );
-
-        logger.debug('HA checkpoint readiness', { checkpointedStates });
-        return checkpointedStates.every(({ checkpointedBlockNumber }) => checkpointedBlockNumber > BlockNumber.ZERO)
-          ? true
-          : undefined;
-      },
-      'HA checkpoint readiness',
-      120,
-      1,
-    );
-    for (const service of haNodeServices) {
-      service.getSequencer()?.updateConfig({ buildCheckpointIfEmpty: false });
-    }
-
-    // Now deploy the account - blocks can be built by the HA nodes
-    logger.info('Deploying test account now that validators are running');
-    const accountData = initialFundedAccounts[0];
-    const accountManager = await wallet.createSchnorrAccount(
-      accountData.secret,
-      accountData.salt,
-      accountData.signingKey,
-    );
-    const deployMethod = await accountManager.getDeployMethod();
-    await deployMethod.send({ from: NO_FROM, wait: { waitForStatus: TxStatus.CHECKPOINTED } });
-    ownerAddress = accountManager.address;
     logger.info(`Test account deployed at ${ownerAddress}`);
   });
 

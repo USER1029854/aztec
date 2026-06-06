@@ -206,9 +206,10 @@ describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
     const { receipt: l2TxReceipt } = await l2BridgeContract.methods
       .exit_to_l1_public(EthAddress.fromString(ownerEthAddress), withdrawAmount, EthAddress.ZERO, authwitNonce)
       .send({ from: ownerAztecAddress });
+    const l2ExitBlock = await retryUntil(() => node.getBlock(l2TxReceipt.blockNumber!), 'L2 exit block', 120, 1);
     await retryUntil(
       async () => {
-        await cheatCodes.rollup.markAsProven();
+        await cheatCodes.rollup.markAsProven(l2ExitBlock.checkpointNumber);
         return (await node.getBlockNumber('proven')) >= l2TxReceipt.blockNumber!;
       },
       'mark L2 exit checkpoint proven',
