@@ -467,11 +467,34 @@ const exitMsgLeaf = computeL2ToL1MessageHash({
 
 // docs:start:consume_l1_messages_witnesses
 // The node picks the smallest partial-proof root that covers each tx's checkpoint.
-const exitWitness = await node.getL2ToL1MembershipWitness(
-  swapReceipt.txHash,
+const waitForL2ToL1MembershipWitness = async (
+  messageName: string,
+  messageLeaf: Fr,
+) => {
+  const maxAttempts = 30;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const witness = await node.getL2ToL1MembershipWitness(
+      swapReceipt.txHash,
+      messageLeaf,
+    );
+    if (witness) {
+      return witness;
+    }
+
+    console.log(
+      `   Waiting for ${messageName} L2->L1 witness (${attempt}/${maxAttempts})...`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10000));
+  }
+
+  throw new Error(`Timed out waiting for ${messageName} L2->L1 witness`);
+};
+
+const exitWitness = await waitForL2ToL1MembershipWitness(
+  "token bridge exit",
   exitMsgLeaf,
 );
-const exitSiblingPath = exitWitness!.siblingPath
+const exitSiblingPath = exitWitness.siblingPath
   .toBufferArray()
   .map((buf: Buffer) => `0x${buf.toString("hex")}` as `0x${string}`);
 
@@ -520,11 +543,11 @@ const swapMsgLeaf = computeL2ToL1MessageHash({
   chainId: new Fr(foundry.id),
 });
 
-const swapWitness = await node.getL2ToL1MembershipWitness(
-  swapReceipt.txHash,
+const swapWitness = await waitForL2ToL1MembershipWitness(
+  "swap intent",
   swapMsgLeaf,
 );
-const swapSiblingPath = swapWitness!.siblingPath
+const swapSiblingPath = swapWitness.siblingPath
   .toBufferArray()
   .map((buf: Buffer) => `0x${buf.toString("hex")}` as `0x${string}`);
 // docs:end:consume_l1_messages_witnesses
@@ -547,12 +570,12 @@ const l1SwapHash = await l1Client.writeContract({
       dir: "left",
       size: 32,
     }),
-    [BigInt(exitWitness!.epochNumber), BigInt(swapWitness!.epochNumber)],
+    [BigInt(exitWitness.epochNumber), BigInt(swapWitness.epochNumber)],
     [
-      BigInt(exitWitness!.numCheckpointsInEpoch),
-      BigInt(swapWitness!.numCheckpointsInEpoch),
+      BigInt(exitWitness.numCheckpointsInEpoch),
+      BigInt(swapWitness.numCheckpointsInEpoch),
     ],
-    [BigInt(exitWitness!.leafIndex), BigInt(swapWitness!.leafIndex)],
+    [BigInt(exitWitness.leafIndex), BigInt(swapWitness.leafIndex)],
     [exitSiblingPath, swapSiblingPath],
   ],
 });
