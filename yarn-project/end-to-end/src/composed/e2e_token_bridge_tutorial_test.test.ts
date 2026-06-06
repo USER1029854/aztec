@@ -207,11 +207,16 @@ describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
       .exit_to_l1_public(EthAddress.fromString(ownerEthAddress), withdrawAmount, EthAddress.ZERO, authwitNonce)
       .send({ from: ownerAztecAddress });
     const l2ExitBlock = await retryUntil(() => node.getBlock(l2TxReceipt.blockNumber!), 'L2 exit block', 120, 1);
+    const result = await retryUntil(
+      () => node.getL2ToL1MembershipWitness(l2TxReceipt.txHash, l2ToL1Message),
+      'l2 to l1 membership witness',
+      120,
+      1,
+    );
+    await cheatCodes.rollup.markAsProven(l2ExitBlock.checkpointNumber);
+    await cheatCodes.eth.mine();
     await retryUntil(
-      async () => {
-        await cheatCodes.rollup.markAsProven(l2ExitBlock.checkpointNumber);
-        return (await node.getBlockNumber('proven')) >= l2TxReceipt.blockNumber!;
-      },
+      async () => (await node.getBlockNumber('proven')) >= l2TxReceipt.blockNumber!,
       'mark L2 exit checkpoint proven',
       120,
       1,
@@ -222,13 +227,6 @@ describe('e2e_cross_chain_messaging token_bridge_tutorial_test', () => {
       .balance_of_public(ownerAztecAddress)
       .simulate({ from: ownerAztecAddress });
     logger.info(`New L2 balance of ${ownerAztecAddress} is ${newL2Balance}`);
-
-    const result = await retryUntil(
-      () => node.getL2ToL1MembershipWitness(l2TxReceipt.txHash, l2ToL1Message),
-      'l2 to l1 membership witness',
-      60,
-      1,
-    );
 
     await l1PortalManager.withdrawFunds(
       withdrawAmount,

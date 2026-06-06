@@ -72,7 +72,7 @@ describe('HA Full Setup', () => {
   let aztecNode: AztecNode;
   let bootstrapNodeService: AztecNodeService;
   let config: AztecNodeConfig;
-  let teardown: () => Promise<void>;
+  let teardown: () => Promise<void> = async () => {};
   let dateProvider: TestDateProvider;
   let genesis: GenesisData | undefined;
 
@@ -168,8 +168,9 @@ describe('HA Full Setup', () => {
         worldStateBlockCheckIntervalMS: 200,
         blockCheckIntervalMS: 200,
         startProverNode: true,
-        // Let the bootstrap sequencer deploy the setup account before handing block production to HA nodes.
-        disableValidator: false,
+        // Let a non-validator bootstrap node deploy the setup account before handing block production to HA nodes.
+        disableValidator: true,
+        useAutomineSequencer: true,
         // Enable P2P for transaction gossip
         p2pEnabled: true,
         // Enable slashing for testing governance + slashing vote coordination
@@ -191,6 +192,7 @@ describe('HA Full Setup', () => {
     }
 
     await bootstrapNodeService.getSequencer()?.stop();
+    await bootstrapNodeService.getAutomineSequencer()?.stop();
     logger.info(`Bootstrap node setup complete; stopped its sequencer before starting HA validators`);
 
     // Get bootstrap node's P2P ENR for HA nodes to connect to
