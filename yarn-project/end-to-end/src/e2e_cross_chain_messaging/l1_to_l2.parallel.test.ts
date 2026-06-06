@@ -6,7 +6,7 @@ import { isL1ToL2MessageReady } from '@aztec/aztec.js/messaging';
 import type { AztecNode } from '@aztec/aztec.js/node';
 import { TxExecutionResult } from '@aztec/aztec.js/tx';
 import type { Wallet } from '@aztec/aztec.js/wallet';
-import { BlockNumber, IndexWithinCheckpoint } from '@aztec/foundation/branded-types';
+import { BlockNumber } from '@aztec/foundation/branded-types';
 import { timesAsync } from '@aztec/foundation/collection';
 import { retryUntil } from '@aztec/foundation/retry';
 import { TestContract } from '@aztec/noir-test-contracts.js/Test';
@@ -307,12 +307,11 @@ describe('e2e_cross_chain_messaging l1_to_l2', () => {
         // If it fails we check that the block doesn't contain the message
         const { receipt } = await consume().send({ from: user1Address, wait: { dontThrowOnRevert: true } });
         if (receipt.executionResult === TxExecutionResult.SUCCESS) {
-          // The block the transaction included should be for the message checkpoint number
-          // and be the first block in the checkpoint
+          // The consume tx must not succeed before the message checkpoint. It can land in a later
+          // checkpoint if the node catches up between the readiness poll and the tx being built.
           const block = await aztecNode.getBlock(receipt.blockNumber!);
           expect(block).toBeDefined();
-          expect(block!.checkpointNumber).toEqual(msgCheckpointNumber);
-          expect(block!.indexWithinCheckpoint).toEqual(IndexWithinCheckpoint.ZERO);
+          expect(block!.checkpointNumber).toBeGreaterThanOrEqual(msgCheckpointNumber);
         } else {
           expect(receipt.executionResult).toEqual(TxExecutionResult.REVERTED);
         }
