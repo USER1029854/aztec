@@ -163,6 +163,10 @@ describe('HA Full Setup', () => {
         initialValidators,
         sequencerPublisherPrivateKeys: [new SecretValue(publisherPrivateKeys[0])],
         aztecTargetCommitteeSize: COMMITTEE_SIZE,
+        // The full HA docker/Web3Signer stack can still be joining and syncing after the shared
+        // 12s pipelining preset's 2.5s start window has closed. Keep real sequencing, but give
+        // HA validators enough time to pass the enforced build-start gate in CI.
+        aztecSlotDuration: 16,
         archiverPollingIntervalMS: 200,
         sequencerPollingIntervalMS: 200,
         worldStateBlockCheckIntervalMS: 200,
