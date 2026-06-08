@@ -167,6 +167,11 @@ describe('HA Full Setup', () => {
         // 12s pipelining preset's 2.5s start window has closed. Keep real sequencing, but give
         // HA validators enough time to pass the enforced build-start gate in CI.
         aztecSlotDuration: 16,
+        // This suite validates HA signing, publishing, and slashing-protection coordination. Its
+        // docker/Web3Signer startup can produce an empty checkpoint before the bootstrap archiver
+        // has synced past the build slot, so avoid failing the setup account deploy on that
+        // unrelated pipelined-parent guard.
+        skipWaitForValidParentCheckpointOnL1: true,
         archiverPollingIntervalMS: 200,
         sequencerPollingIntervalMS: 200,
         worldStateBlockCheckIntervalMS: 200,
